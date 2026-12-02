@@ -7,6 +7,10 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--self-test") {
         std::process::exit(brise_lib::run_self_test());
     }
+    if args.get(1).map(String::as_str) == Some("--harness-acp") {
+        brise_lib::run_harness_acp();
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--mcp-app") {
         brise_lib::run_mcp_app();
         return;

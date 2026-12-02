@@ -15,7 +15,8 @@ import { Button, Switch, Tip, clsx } from "../ui";
 import { Card, Row } from "../settings/Settings";
 
 const BACKENDS = [
-  ["vibe", "Vibe"],
+  ["brise", "Brise (Eigener Harness)"],
+  ["vibe", "Mistral Vibe"],
   ["claude", "Claude Code"],
   ["codex", "Codex"],
   ["gemini", "Gemini"],

@@ -288,6 +288,10 @@ fn app_tools() -> Value {
     ])
 }
 
+pub fn invoke_app_tool(name: &str, args: &Value) -> CmdResult<String> {
+    call_tool(name, args)
+}
+
 fn call_tool(name: &str, args: &Value) -> CmdResult<String> {
     if let Some(result) = crate::secrets::call_tool(name, args) {
         return result;

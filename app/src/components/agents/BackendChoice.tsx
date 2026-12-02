@@ -42,24 +42,33 @@ export function BackendChoice({ withVibe = false }: { withVibe?: boolean }) {
     }
   };
 
+  const brise = backends.find((b) => b.id === "brise");
   const vibe = backends.find((b) => b.id === "vibe");
+  const external = others.filter((b) => b.id !== "brise");
   return (
     <div className={clsx("text-left", withVibe ? "mt-6" : "mt-8 border-t border-line pt-5")}>
-      <div className="mb-2 text-[0.86em] text-muted">{withVibe ? "Womit möchtest du arbeiten?" : "Oder mit einem anderen Agenten arbeiten:"}</div>
+      <div className="mb-2 text-[0.86em] text-muted">{withVibe ? "Womit möchtest du starten?" : "Oder direkt mit Brise / einem anderen Harness arbeiten:"}</div>
       <div className="flex flex-col gap-1.5">
+        <Choice
+          title="Sofort mit Brise (Eigener Harness) starten"
+          description={brise?.description ?? "Kein externer Harness nötig – direkt mit API-Keys oder lokalen Modellen (Ollama, Unsloth, vLLM …) arbeiten."}
+          icon={busy === "brise" ? <Spinner className="h-3.5 w-3.5" /> : <ArrowRight className="h-3.5 w-3.5" />}
+          disabled={busy !== null || install.running}
+          onClick={() => use("brise", true)}
+        />
         {withVibe && (
           <Choice
-            title="Mistral Vibe installieren und nutzen"
+            title="Mistral Vibe installieren und als Fundament nutzen"
             description={vibe?.description ?? "Coding-Agent von Mistral. Mistral-Konto oder API-Key."}
             icon={<Download className="h-3.5 w-3.5" />}
             disabled={busy !== null || install.running}
             onClick={installVibe}
           />
         )}
-        {others.map((b) => (
+        {external.map((b) => (
           <Choice
             key={b.id}
-            title={b.installed ? `Mit ${b.title} arbeiten` : `${b.title} installieren und nutzen`}
+            title={b.installed ? `Mit ${b.title} arbeiten` : `${b.title} optional installieren`}
             description={!b.installed && b.installBlocker ? b.installBlocker : b.description}
             icon={busy === b.id ? <Spinner className="h-3.5 w-3.5" /> : b.installed ? <ArrowRight className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
             disabled={busy !== null || install.running || (!b.installed && !!b.installBlocker)}

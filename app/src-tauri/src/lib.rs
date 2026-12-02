@@ -8,6 +8,7 @@ mod browser;
 mod connections;
 mod decision;
 mod git;
+mod harness;
 mod computer;
 mod config;
 mod cortecs;
@@ -58,6 +59,10 @@ pub fn run_mcp_council(cwd: String) {
 
 pub fn run_mcp_app() {
     customize::run_mcp_server();
+}
+
+pub fn run_harness_acp() {
+    harness::run_acp();
 }
 
 /// Aus dem Finder bzw. Startmenü gestartete Apps erben unter macOS (und teils

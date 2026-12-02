@@ -775,8 +775,8 @@ const initialPrefs: Prefs = {
   sensitivityCheck: true,
   zdrProjects: [],
   zdrModel: "cortecs-glm-5-3",
-  defaultBackend: "vibe",
-  enabledBackends: ["vibe"],
+  defaultBackend: "brise",
+  enabledBackends: ["brise"],
   orchestra: ORCHESTRA_DEFAULTS,
   autopilot: false,
   goalMaxRounds: 15,
@@ -1271,7 +1271,7 @@ export const useStore = create<State & Actions>((set, get) => {
       connecting = true;
       set({ phase: "connecting", error: undefined });
       get().refreshBackends();
-      const { defaultBackend, enabledBackends } = get().prefs;
+      let { defaultBackend, enabledBackends } = get().prefs;
       try {
         if (defaultBackend === "vibe" || enabledBackends.includes("vibe")) {
           try {
@@ -1281,16 +1281,25 @@ export const useStore = create<State & Actions>((set, get) => {
             if (defaultBackend === "vibe") set({ phase: info?.auth?.authenticated ? "ready" : "login" });
           } catch (e) {
             if (defaultBackend === "vibe") {
-              set(String(e) === "VIBE_NOT_FOUND" ? { phase: "no-vibe" } : { phase: "error", error: String(e) });
-              return;
+              if (String(e) === "VIBE_NOT_FOUND") {
+                // Brise ist jetzt sein eigener Harness: ohne installiertes Vibe direkt mit dem eingebauten Harness starten.
+                defaultBackend = "brise";
+                enabledBackends = [...new Set(["brise", ...enabledBackends.filter((b) => b !== "vibe")])];
+                get().setPrefs({ defaultBackend, enabledBackends });
+              } else {
+                set({ phase: "error", error: String(e) });
+                return;
+              }
             }
           }
         }
         if (defaultBackend !== "vibe") {
-          // Ohne Vibe ist die Oberfläche trotzdem bereit; Fehler stehen im Banner.
+          // Eingebauter Brise-Harness oder externes Fundament: Oberfläche startet sofort ohne Zwangsanmeldung.
           try {
             const info = await get().connectBackend(defaultBackend, !reuse);
-            if (info && !info.auth?.authenticated) set({ error: `${info.title} ist nicht angemeldet – Einstellungen → Agenten.` });
+            if (info && !info.auth?.authenticated && defaultBackend !== "brise") {
+              set({ error: `${info.title} ist nicht angemeldet – Einstellungen → Agenten.` });
+            }
           } catch (e) {
             const title = get().backends.find((b) => b.id === defaultBackend)?.title ?? defaultBackend;
             set({ error: String(e) === "BACKEND_NOT_FOUND" ? `${title} ist nicht installiert – Einstellungen → Agenten.` : `${title}: ${e}` });
@@ -1299,10 +1308,9 @@ export const useStore = create<State & Actions>((set, get) => {
         }
         get().refreshCortecs();
         useProviders.getState().refresh();
-        // Weitere Backends im Hintergrund, damit ihre Sessions in der Sidebar stehen: aktivierte und
-        // jedes installierte Claude Code oder Codex, auch wenn es hier noch nie gestartet wurde.
+        // Weitere Backends im Hintergrund verbinden (inkl. Brise-Harness und installierter externer Harnesses).
         get().refreshBackends().then(() => {
-          const installed = get().backends.filter((b) => b.installed && (b.id === "claude" || b.id === "codex")).map((b) => b.id);
+          const installed = get().backends.filter((b) => b.installed && (b.id === "brise" || b.id === "claude" || b.id === "codex")).map((b) => b.id);
           const others = [...new Set([...enabledBackends, ...installed])].filter((b) => b !== defaultBackend && b !== "vibe");
           return Promise.allSettled(others.map((b) => get().connectBackend(b, false)));
         }).then(() => get().refreshIndex());

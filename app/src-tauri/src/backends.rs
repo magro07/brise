@@ -17,7 +17,8 @@ use crate::installer::{data_dir, Progress};
 
 type CmdResult<T> = Result<T, String>;
 
-pub const DEFAULT_BACKEND: &str = "vibe";
+pub const DEFAULT_BACKEND: &str = "brise";
+pub const VIBE_BACKEND: &str = "vibe";
 
 /// Was ein Backend über Standard-ACP hinaus kann.
 #[derive(Serialize, Clone, Copy, Default)]
@@ -73,6 +74,38 @@ pub trait Backend: Send + Sync {
     /// Hinweis, wie man sich anmeldet, falls es keinen Befehl gibt.
     fn login_hint(&self) -> Option<&'static str> {
         None
+    }
+}
+
+// ---------- Brise Native Harness (eingebaut, ohne Zusatzinstallation) ----------
+
+struct BriseNative;
+
+impl Backend for BriseNative {
+    fn id(&self) -> &'static str {
+        "brise"
+    }
+    fn title(&self) -> &'static str {
+        "Brise (Eigener Harness)"
+    }
+    fn description(&self) -> &'static str {
+        "Eingebauter Agent-Harness von Brise – funktioniert ohne Zusatzinstallation direkt mit deinen API-Keys oder lokalen Modellen (Ollama, LM Studio, vLLM, Unsloth Studio …)."
+    }
+    fn caps(&self) -> Caps {
+        Caps { vibe_extensions: false, voice: false, settings_schema: false, skills: true, models: false, auto_model: false }
+    }
+    fn locate(&self) -> Option<Launch> {
+        let exe = std::env::current_exe().ok()?;
+        Some(Launch { program: exe, args: vec!["--harness-acp".into()], managed: true })
+    }
+    fn install_blocker(&self) -> Option<String> {
+        None
+    }
+    fn probe_auth(&self) -> Option<Value> {
+        Some(crate::harness::probe_auth_status())
+    }
+    fn login_hint(&self) -> Option<&'static str> {
+        Some("API-Keys unter Einstellungen → Anbieter & Schlüssel oder lokale Server unter Einstellungen → Verbindungen hinzufügen.")
     }
 }
 
@@ -366,10 +399,11 @@ fn run_json(launch: &Launch, timeout: Duration) -> Option<Value> {
 
 // ---------- Registry ----------
 
+static BRISE_NATIVE: BriseNative = BriseNative;
 static VIBE: Vibe = Vibe;
 
-pub fn all() -> [&'static dyn Backend; 4] {
-    [&VIBE, &CLAUDE, &CODEX, &GEMINI]
+pub fn all() -> [&'static dyn Backend; 5] {
+    [&BRISE_NATIVE, &VIBE, &CLAUDE, &CODEX, &GEMINI]
 }
 
 pub fn get(id: &str) -> Option<&'static dyn Backend> {

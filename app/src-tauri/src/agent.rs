@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
-use crate::backends::{self, Caps, DEFAULT_BACKEND};
+use crate::backends::{self, Caps, DEFAULT_BACKEND, VIBE_BACKEND};
 use crate::rpc::{self, Connection, Incoming, RpcError};
 
 type CmdResult<T> = Result<T, String>;
@@ -64,14 +64,14 @@ async fn connection(state: &AgentState, backend: &str) -> CmdResult<Connection> 
 }
 
 async fn call(state: &AgentState, method: &str, params: Value) -> CmdResult<Value> {
-    call_on(state, DEFAULT_BACKEND, method, params).await
+    call_on(state, VIBE_BACKEND, method, params).await
 }
 
 async fn call_on(state: &AgentState, backend: &str, method: &str, params: Value) -> CmdResult<Value> {
     connection(state, backend).await?.request(method, params).await.map_err(|e| e.to_string())
 }
 
-/// Backend einer Session; unbekannte Sessions gehören zu Vibe (wie bisher).
+/// Backend einer Session; unbekannte Sessions gehören zum Standard-Harness.
 fn session_backend(state: &AgentState, session_id: &str) -> String {
     state.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(session_id).cloned().unwrap_or_else(|| DEFAULT_BACKEND.to_string())
 }
@@ -82,13 +82,13 @@ fn remember(state: &AgentState, session_id: &str, backend: &str) {
 
 /// Schlüssel eines weiteren Vibe-Accounts in `agents`.
 fn account_key(account: &str) -> String {
-    format!("{DEFAULT_BACKEND}@{account}")
+    format!("{VIBE_BACKEND}@{account}")
 }
 
 /// Verbindung eines Vibe-Accounts; ein weiterer Prozess startet beim ersten Bedarf.
 async fn account_connection(app: &AppHandle, state: &AgentState, account: &str) -> CmdResult<Connection> {
     if account == crate::accounts::STANDARD {
-        return ensure(app, state, DEFAULT_BACKEND).await;
+        return ensure(app, state, VIBE_BACKEND).await;
     }
     let key = account_key(account);
     let _guard = state.connecting.lock().await;
@@ -98,7 +98,7 @@ async fn account_connection(app: &AppHandle, state: &AgentState, account: &str) 
         }
     }
     let env = crate::accounts::agent_env(account)?;
-    let (conn, child, info) = start_agent(app, state, DEFAULT_BACKEND, &env, Some(account)).await?;
+    let (conn, child, info) = start_agent(app, state, VIBE_BACKEND, &env, Some(account)).await?;
     state.agents.lock().await.insert(key, Agent { conn: conn.clone(), child, info });
     Ok(conn)
 }
@@ -106,7 +106,7 @@ async fn account_connection(app: &AppHandle, state: &AgentState, account: &str) 
 /// Verbindung, über die eine Session läuft (Backend und, bei Vibe, Account).
 async fn session_connection(app: &AppHandle, state: &AgentState, session_id: &str) -> CmdResult<Connection> {
     let backend = session_backend(state, session_id);
-    if backend == DEFAULT_BACKEND {
+    if backend == VIBE_BACKEND {
         if let Some(account) = crate::accounts::for_session(session_id) {
             return account_connection(app, state, &account).await;
         }
@@ -216,7 +216,7 @@ async fn connect_backend(app: &AppHandle, state: &AgentState, backend: &str, reu
     }
     stop_backend(state, backend).await;
 
-    spec.locate().ok_or(if backend == DEFAULT_BACKEND { "VIBE_NOT_FOUND" } else { "BACKEND_NOT_FOUND" })?;
+    spec.locate().ok_or(if backend == VIBE_BACKEND { "VIBE_NOT_FOUND" } else { "BACKEND_NOT_FOUND" })?;
 
     // Vor dem Start von Vibe: Standardmodelle und Skills eintragen, neue Modelle suchen.
     let mut new_models = Value::Null;
@@ -243,11 +243,11 @@ async fn start_agent(
     account: Option<&str>,
 ) -> CmdResult<(Connection, tokio::process::Child, ConnectInfo)> {
     let spec = backends::get(backend).ok_or_else(|| format!("Unbekanntes Backend: {backend}"))?;
-    let launch = spec.locate().ok_or(if backend == DEFAULT_BACKEND { "VIBE_NOT_FOUND" } else { "BACKEND_NOT_FOUND" })?;
+    let launch = spec.locate().ok_or(if backend == VIBE_BACKEND { "VIBE_NOT_FOUND" } else { "BACKEND_NOT_FOUND" })?;
     // Jedes Backend und jeder weitere Account bekommt eine eigene Trace-Datei (`<pfad>.<backend>`, `<pfad>.<account>`).
     let trace = std::env::var_os("BRISE_ACP_TRACE").map(|p| {
         let mut p = PathBuf::from(p).into_os_string();
-        if backend != DEFAULT_BACKEND {
+        if backend != VIBE_BACKEND {
             p.push(format!(".{backend}"));
         }
         if let Some(a) = account {
@@ -257,7 +257,7 @@ async fn start_agent(
     });
     // Gemessene Denkstufen je Modell, GLM & Co. über Brises Proxy (mistral_proxy.rs).
     let mut env = env.to_vec();
-    if backend == DEFAULT_BACKEND {
+    if backend == VIBE_BACKEND {
         crate::mistral_proxy::extend_env(&mut env);
         crate::mistral_proxy::apply_region(&mut env, &crate::credentials::mistral_region());
     }
@@ -424,7 +424,7 @@ pub async fn auth_status(state: State<'_, AgentState>) -> CmdResult<Value> {
 /// Browser, `complete` wartet, bis der Login dort abgeschlossen ist.
 #[tauri::command]
 pub async fn login(app: AppHandle, state: State<'_, AgentState>) -> CmdResult<Value> {
-    let conn = connection(&state, DEFAULT_BACKEND).await?;
+    let conn = connection(&state, VIBE_BACKEND).await?;
     let start = conn
         .request("authenticate", json!({ "methodId": "browser-auth-delegated", "_meta": { "action": "start" } }))
         .await
@@ -505,7 +505,7 @@ pub async fn new_session(
 ) -> CmdResult<Value> {
     let backend = backend.unwrap_or_else(|| DEFAULT_BACKEND.into());
     crate::policy::check_backend(&backend)?;
-    let account = (backend == DEFAULT_BACKEND).then(|| account.unwrap_or_else(|| crate::accounts::for_project(&cwd)));
+    let account = (backend == VIBE_BACKEND).then(|| account.unwrap_or_else(|| crate::accounts::for_project(&cwd)));
     let conn = match &account {
         Some(a) => account_connection(&app, &state, a).await?,
         None => ensure(&app, &state, &backend).await?,
@@ -538,7 +538,7 @@ pub async fn load_session(
     let backend = backend.unwrap_or_else(|| session_backend(&state, &session_id));
     remember(&state, &session_id, &backend);
     // Eine Vibe-Session lädt in dem Account, mit dem sie begonnen hat.
-    let account = (backend == DEFAULT_BACKEND).then(|| crate::accounts::for_session(&session_id).unwrap_or_else(|| crate::accounts::STANDARD.into()));
+    let account = (backend == VIBE_BACKEND).then(|| crate::accounts::for_session(&session_id).unwrap_or_else(|| crate::accounts::STANDARD.into()));
     let conn = match &account {
         Some(a) => account_connection(&app, &state, a).await?,
         None => ensure(&app, &state, &backend).await?,
@@ -569,7 +569,7 @@ pub async fn switch_account(
     search: Option<bool>,
     rea: Option<bool>,
 ) -> CmdResult<Value> {
-    if session_backend(&state, &session_id) != DEFAULT_BACKEND {
+    if session_backend(&state, &session_id) != VIBE_BACKEND {
         return Err("Accounts gibt es nur für Vibe-Sessions".into());
     }
     let conn = account_connection(&app, &state, &account).await?;
@@ -587,7 +587,7 @@ pub async fn switch_account(
 /// Reserve-Account für eine Vibe-Session am Limit, falls einer eingetragen ist.
 #[tauri::command]
 pub fn reserve_account(state: State<'_, AgentState>, session_id: String) -> Value {
-    if session_backend(&state, &session_id) != DEFAULT_BACKEND {
+    if session_backend(&state, &session_id) != VIBE_BACKEND {
         return Value::Null;
     }
     let current = crate::accounts::for_session(&session_id).unwrap_or_else(|| crate::accounts::STANDARD.into());
@@ -606,7 +606,7 @@ pub fn reserve_account(state: State<'_, AgentState>, session_id: String) -> Valu
 /// die sie können; mit `sessionId` über den Account der Session.
 #[tauri::command]
 pub async fn ext(app: AppHandle, state: State<'_, AgentState>, method: String, params: Value, backend: Option<String>) -> CmdResult<Value> {
-    let backend = backend.unwrap_or_else(|| DEFAULT_BACKEND.into());
+    let backend = backend.unwrap_or_else(|| VIBE_BACKEND.into());
     if !backends::caps(&backend).vibe_extensions {
         return Err(format!("{} unterstützt _{method} nicht", title(&backend)));
     }

@@ -422,7 +422,7 @@ fn error_message(v: &Value) -> String {
 }
 
 /// Schlüssel und feste Kopfzeilen an eine Anfrage hängen.
-fn authorize(mut rb: reqwest::RequestBuilder, p: &Provider, key: Option<&str>) -> reqwest::RequestBuilder {
+pub fn authorize(mut rb: reqwest::RequestBuilder, p: &Provider, key: Option<&str>) -> reqwest::RequestBuilder {
     if let Some(k) = key.filter(|k| !k.is_empty()) {
         let header = p.auth_header.trim();
         rb = if p.kind == ANTHROPIC {
@@ -707,6 +707,15 @@ fn non_chat(id: &str) -> bool {
 
 /// `GET /models` → (Status, IDs). Manche Anbieter antworten auch ohne gültigen
 /// Schlüssel mit 200 – deshalb prüft `check` zusätzlich mit einem echten Aufruf.
+pub async fn list_models_for(p: &Provider, key: Option<&str>) -> Result<(u16, Vec<String>), String> {
+    list_models(p, key).await
+}
+
+/// Modelle, die nicht chatten (für die Prüfung und die Auswahl ausgeblendet).
+pub fn is_non_chat_model(id: &str) -> bool {
+    non_chat(id)
+}
+
 async fn list_models(p: &Provider, key: Option<&str>) -> Result<(u16, Vec<String>), String> {
     if p.kind == CORTECS {
         let list = crate::cortecs::catalog().await?;

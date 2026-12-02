@@ -26,7 +26,7 @@ export function StartScreen() {
       </div>
       {phase === "connecting" && (
         <div className="flex items-center justify-center gap-2 text-muted">
-          <Spinner /> Verbinde mit {useStore.getState().prefs.defaultBackend === "vibe" ? "Mistral Vibe" : "dem Agenten"} …
+          <Spinner /> Starte {useStore.getState().prefs.defaultBackend === "brise" ? "Brise-Harness" : useStore.getState().prefs.defaultBackend === "vibe" ? "Mistral Vibe" : "den Agenten"} …
         </div>
       )}
       {phase === "login" && <LoginStep />}

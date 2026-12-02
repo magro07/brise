@@ -36,12 +36,12 @@ export function AgentsSettings() {
   return (
     <>
       <Card
-        title="Coding-Agenten"
-        description="Brise spricht mit jedem Agenten über das Agent Client Protocol. Jede Session gehört einem Agenten; welchen eine neue Session nutzt, wählst du im Eingabefeld."
+        title="Agent-Harness & Backends"
+        description="Brise bringt seinen eigenen Agent-Harness direkt mit – du brauchst keine Zusatzinstallation und kannst sofort mit deinen API-Keys oder lokalen Modellen arbeiten. Optional kannst du externe Harnesses (Vibe, Claude Code, Codex, Gemini) installieren und als Fundament oder pro Session nutzen."
       >
         {backends.length === 0 && (
           <div className="flex items-center gap-2 px-4 py-3.5 text-muted">
-            <Spinner /> Suche installierte Agenten …
+            <Spinner /> Suche verfügbare Harnesses …
           </div>
         )}
         {backends.map((b) => (
@@ -49,10 +49,10 @@ export function AgentsSettings() {
         ))}
       </Card>
 
-      <Card title="Verhalten">
+      <Card title="Standard-Harness (Fundament)">
         <Row
-          title="Standard-Agent"
-          description="Mit diesem Agenten starten neue Sessions. Ohne Vibe als Standard braucht Brise beim Start kein Vibe."
+          title="Standard-Harness"
+          description="Mit diesem Harness starten neue Sessions. Standardmäßig arbeitet Brise vollständig eigenständig; du kannst aber jederzeit einen externen Harness als Fundament wählen."
           control={
             <select
               className="h-8 rounded-lg border border-line bg-panel px-2 text-[0.92em]"
@@ -86,7 +86,7 @@ export function AgentsSettings() {
           ))}
       </Card>
 
-      <Card title="API-Schlüssel der Anbieter" description="Für Brises eigene Modellaufrufe und für Modelle, die Brise in Vibe einträgt. Claude Code, Codex und Gemini melden sich selbst an (oben).">
+      <Card title="Modelle & API-Schlüssel für den Brise-Harness" description="Der eingebaute Brise-Harness nutzt direkt alle hier eingerichteten API-Anbieter sowie lokale Server (Ollama, LM Studio, vLLM, Unsloth Studio …).">
         {providers.map((p) => (
           <Row
             key={p.id}
@@ -95,9 +95,12 @@ export function AgentsSettings() {
             control={p.usable ? <CheckCircle2 className="h-4 w-4 text-ok" /> : <span className="text-[0.86em] text-muted">–</span>}
           />
         ))}
-        <div className="px-4 py-2.5">
+        <div className="flex flex-wrap gap-2 px-4 py-2.5">
           <Button size="sm" onClick={() => useStore.getState().setView("settings", "providers")}>
             Anbieter & Schlüssel verwalten
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => useStore.getState().setView("settings", "connections")}>
+            Lokale & SSH-Server verbinden
           </Button>
         </div>
       </Card>

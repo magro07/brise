@@ -88,15 +88,15 @@ export const ROLE_LIST: RoleMeta[] = [
 
 export const PRESETS: Record<Exclude<WorkmodelsConfig["preset"], "custom">, { label: string; description: string; roles: Record<WorkRole, RoleAssignment> }> = {
   balanced: {
-    label: "Ausgewogen",
-    description: "Starker Orchestrator & Reviewer, schnelles Arbeitsmodell für Code & Routine.",
+    label: "Brise Standalone",
+    description: "Nutzt Brises eigenen Harness für alle Rollen – ohne externe Installation, mit deinen konfigurierten Modellen.",
     roles: {
-      orchestrator: { role: "orchestrator", backend: "vibe", model: "mistral-large-4", thinking: "high", enabled: true },
-      coder: { role: "coder", backend: "vibe", model: "mistral-medium-3.5", thinking: "medium", enabled: true },
-      quick: { role: "quick", backend: "vibe", model: "deepseek-v4-1-flash-1017", thinking: "low", enabled: true },
-      reviewer: { role: "reviewer", backend: "vibe", model: "mistral-large-4", thinking: "high", enabled: true },
-      researcher: { role: "researcher", backend: "vibe", model: "zai-glm-5-3-flash", thinking: "medium", enabled: true },
-      creative: { role: "creative", backend: "vibe", model: "mistral-large-4", thinking: "medium", enabled: true },
+      orchestrator: { role: "orchestrator", backend: "brise", model: "", thinking: "high", enabled: true },
+      coder: { role: "coder", backend: "brise", model: "", thinking: "medium", enabled: true },
+      quick: { role: "quick", backend: "brise", model: "", thinking: "low", enabled: true },
+      reviewer: { role: "reviewer", backend: "brise", model: "", thinking: "high", enabled: true },
+      researcher: { role: "researcher", backend: "brise", model: "", thinking: "medium", enabled: true },
+      creative: { role: "creative", backend: "brise", model: "", thinking: "medium", enabled: true },
     },
   },
   frontier: {

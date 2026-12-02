@@ -251,7 +251,8 @@ export function SwarmView() {
                         <input value={wName} onChange={(e) => setWName(e.target.value)} placeholder="Name (z. B. frontend)" className={clsx(INPUT, "font-mono")} />
                         <input value={wRole} onChange={(e) => setWRole(e.target.value)} placeholder="Rolle (z. B. UI-Entwicklung)" className={INPUT} />
                         <select value={wBackend} onChange={(e) => setWBackend(e.target.value)} className={INPUT}>
-                          <option value="vibe">Vibe</option>
+                          <option value="brise">Brise (Eigener Harness)</option>
+                          <option value="vibe">Mistral Vibe</option>
                           <option value="claude">Claude Code</option>
                           <option value="codex">Codex</option>
                           <option value="gemini">Gemini</option>
