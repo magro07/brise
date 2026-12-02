@@ -131,10 +131,10 @@ export function Header({ session }: { session?: Session }) {
           <IconButton label="Dateien & Editor" size="sm" active={panel === "files"} onClick={() => togglePanel("files")}>
             <FolderTree className="h-3.5 w-3.5" />
           </IconButton>
-          <IconButton label={`Terminal (${shortcut("`")})`} size="sm" active={terminalOpen} onClick={() => set({ terminalOpen: !terminalOpen })}>
+          <IconButton label={`Terminal (${shortcut("J")})`} size="sm" active={terminalOpen} onClick={() => set({ terminalOpen: !terminalOpen })}>
             <SquareTerminal className="h-3.5 w-3.5" />
           </IconButton>
-          <IconButton label={`Detailpanel (${shortcut("J")})`} size="sm" active={!!panel} onClick={() => togglePanel()}>
+          <IconButton label="Detailpanel (Alt+B)" size="sm" active={!!panel} onClick={() => togglePanel()}>
             <PanelRight className="h-3.5 w-3.5" />
           </IconButton>
           <WindowMenu />

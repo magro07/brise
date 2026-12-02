@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { shortcut } from "../../lib/platform";
 import { AtSign, Bot, DatabaseZap, FolderTree, Gauge, GitBranch, Globe, GitCompareArrows, History, ListChecks, Minimize2, RefreshCw, Search, X } from "lucide-react";
 import { GitPanel } from "./GitPanel";
 import { FilesPanel } from "./FilesPanel";
@@ -99,7 +98,7 @@ export function SidePanel({ session }: { session?: Session }) {
           </button>
         ))}
         <div className="flex-1" />
-        <IconButton label={`Panel schließen (${shortcut("J")})`} size="sm" onClick={() => set({ panel: null })}>
+        <IconButton label="Panel schließen" size="sm" onClick={() => set({ panel: null })}>
           <X className="h-4 w-4" />
         </IconButton>
       </div>

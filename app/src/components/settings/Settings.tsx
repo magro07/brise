@@ -120,7 +120,7 @@ const SEARCH: { section: string; title: string; keywords?: string }[] = [
   { section: "models", title: "Spezialmodelle", keywords: "codestral fim vervollständigung ocr voxtral embeddings" },
   { section: "models", title: "Model Council", keywords: "council review fehlersuche schlussprüfung vorsitz tageslimit" },
   { section: "models", title: "Orchestrator & Arbeitsmodelle", keywords: "orchestrator workmodel arbeitsmodell rollen reviewer researcher coder antigravity" },
-  { section: "models", title: "Autonomer Modus", keywords: "autonom autopilot goal runden selbstprüfung verifikation" },
+  { section: "models", title: "Modell-Autonomie & Ziele", keywords: "autonom goal runden selbstprüfung verifikation" },
   { section: "models", title: "Kurator und Arbeiter", keywords: "master-session untersessions pool eskalation budget" },
   { section: "privacy", title: "Freigaben", keywords: "berechtigungen yolo modus allowlist befehle" },
   { section: "privacy", title: "Sensible Daten", keywords: "dsgvo sensibilität prüfung" },
@@ -649,17 +649,12 @@ export function SettingsView() {
             <>
               <WorkmodelsSettings />
               <Card
-                title="Autonomer Modus"
-                description="Steuert, wie selbstständig Agenten im Autonom-Modus und bei /goal arbeiten."
+                title="Modell-Autonomie & Ziele"
+                description="Das Modell entscheidet bei komplexen Aufgaben selbst, ob es autonom weiterarbeitet. Hier legst du die Schutzgrenzen für autonome Runden und /goal fest."
               >
                 <Row
-                  title="Autonom-Modus standardmäßig aktiv"
-                  description="Führt mehrstufige Aufgaben automatisch über mehrere Runden bis zur Verifikation durch."
-                  control={<Switch checked={!!prefs.autopilot} onChange={(autopilot) => setPrefs({ autopilot })} />}
-                />
-                <Row
                   title="Maximale Runden je Ziel"
-                  description="Schutzgrenze für autonome Schleifen (/goal und Autonom-Modus)."
+                  description="Schutzgrenze für autonome Schleifen (/goal oder vom Modell aktivierte Autonomie)."
                   control={
                     <input
                       type="number"

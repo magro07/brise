@@ -1,7 +1,9 @@
 import { newDesign } from "../components/design/DesignView";
 import { newModel } from "../components/model3d/Sidebar";
+import { pickProject } from "../components/layout/Sidebar";
 import { IS_MAC } from "./platform";
 import { useStore } from "./store";
+import { windowsApi } from "./windows";
 import { useDesign } from "../components/design/designStore";
 import { useModel } from "../components/model3d/modelStore";
 
@@ -38,34 +40,45 @@ const cycle = (dir: number) => {
   st().openTab(pane.tabs[(i + dir + pane.tabs.length) % pane.tabs.length], st().focusedPane);
 };
 
+const openShortcutsSettings = () => {
+  st().setView("settings", "general");
+  setTimeout(() => document.getElementById("card-tastenkürzel")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
+};
+
 export const ACTIONS: ShortcutAction[] = [
-  { id: "new", label: "Neu (Session, Design oder Modell)", group: "Allgemein", keys: ["mod+n"], run: () => (st().view === "design" ? void newDesign() : st().view === "3d" ? void newModel() : st().newDraft()) },
-  { id: "palette", label: "Suchen und Befehle", group: "Allgemein", keys: ["mod+k"], run: () => st().set({ paletteOpen: !st().paletteOpen }) },
+  // OpenAI Codex Desktop App Standard-Shortcuts (1:1 übernommen)
+  { id: "new", label: "Neue Session", group: "Allgemein", keys: ["mod+n", "mod+shift+o"], run: () => (st().view === "design" ? void newDesign() : st().view === "3d" ? void newModel() : st().newDraft()) },
+  { id: "openFolder", label: "Projektordner öffnen", group: "Allgemein", keys: ["mod+o"], run: () => void pickProject() },
+  { id: "project", label: "Neues Projekt anlegen", group: "Allgemein", keys: ["mod+alt+n"], run: () => st().set({ newProjectOpen: true }) },
+  { id: "palette", label: "Befehlsmenü & Suche", group: "Allgemein", keys: ["mod+k", "mod+shift+p"], run: () => st().set({ paletteOpen: !st().paletteOpen }) },
   { id: "settings", label: "Einstellungen", group: "Allgemein", keys: ["mod+,"], run: () => st().setView(st().view === "settings" ? "chat" : "settings") },
-  { id: "project", label: "Neues Projekt", group: "Allgemein", keys: ["mod+shift+o"], run: () => st().set({ newProjectOpen: true }) },
-  { id: "simple", label: "Einfachen Modus umschalten", group: "Allgemein", keys: ["mod+shift+e"], run: () => st().setPrefs({ simpleMode: !st().prefs.simpleMode }) },
+  { id: "shortcuts", label: "Tastenkürzel anzeigen", group: "Allgemein", keys: ["mod+/"], run: openShortcutsSettings },
   { id: "theme", label: "Hell oder dunkel", group: "Allgemein", keys: ["mod+shift+l"], run: () => st().setPrefs({ theme: document.documentElement.dataset.theme === "dark" ? "light" : "dark" }) },
+  { id: "fullscreen", label: "Vollbild umschalten", group: "Ansicht", keys: ["f11", "mod+alt+f"], run: () => void windowsApi.toggleFullscreen() },
+  { id: "sidebar", label: "Seitenleiste umschalten", group: "Ansicht", keys: ["mod+b", "mod+shift+s"], run: () => st().set({ sidebarOpen: !st().sidebarOpen }) },
+  { id: "terminal", label: "Terminal / Unteres Panel", group: "Ansicht", keys: ["mod+j", "mod+`", "mod+ö", "mod+dead"], run: () => st().set({ terminalOpen: !st().terminalOpen }) },
+  { id: "panel", label: "Detailpanel rechts", group: "Ansicht", keys: ["mod+alt+b"], run: () => st().togglePanel() },
+  { id: "files", label: "Dateibaum umschalten", group: "Ansicht", keys: ["mod+shift+e"], run: () => st().togglePanel("files") },
+  { id: "git", label: "Git & Diff-Ansicht", group: "Ansicht", keys: ["mod+shift+g"], run: () => st().togglePanel("git") },
+  { id: "split", label: "Seiten-Chat / Geteilte Ansicht", group: "Ansicht", keys: ["mod+alt+s", "mod+alt+o", "mod+\\"], run: () => st().splitWith(st().activeSessionId) },
   { id: "code", label: "Zu Code", group: "Ansicht", keys: ["mod+1"], run: () => st().setView("chat") },
-  { id: "design", label: "Zu Design", group: "Ansicht", keys: ["mod+2"], run: () => st().setView("design") },
-  { id: "3d", label: "Zu 3D", group: "Ansicht", keys: ["mod+3"], run: () => st().setView("3d") },
-  { id: "sidebar", label: "Seitenleiste", group: "Ansicht", keys: ["mod+b"], run: () => st().set({ sidebarOpen: !st().sidebarOpen }) },
-  { id: "panel", label: "Detailpanel", group: "Ansicht", keys: ["mod+j"], run: () => st().togglePanel() },
-  { id: "terminal", label: "Terminal", group: "Ansicht", keys: ["mod+ö", "mod+`", "mod+dead"], run: () => st().set({ terminalOpen: !st().terminalOpen }) },
-  { id: "split", label: "Geteilte Ansicht", group: "Ansicht", keys: ["mod+\\"], run: () => st().splitWith(st().activeSessionId) },
   { id: "close", label: "Tab schließen", group: "Tabs", keys: ["mod+w"], run: () => {
     const w = work()?.getState();
     if (w) { if (w.activeId) w.closeTab(w.activeId); }
     else if (st().activeSessionId) st().closeTab(st().focusedPane, st().activeSessionId!);
   } },
-  { id: "next", label: "Nächster Tab", group: "Tabs", keys: ["mod+tab"], run: () => cycle(1) },
-  { id: "prev", label: "Vorheriger Tab", group: "Tabs", keys: ["mod+shift+tab"], run: () => cycle(-1) },
+  { id: "archive", label: "Aktuelle Session schließen", group: "Tabs", keys: ["mod+shift+a"], run: () => {
+    if (st().activeSessionId) st().closeTab(st().focusedPane, st().activeSessionId!);
+  } },
+  { id: "prev", label: "Zurück / Vorheriger Tab", group: "Tabs", keys: ["mod+[", "mod+shift+tab"], run: () => cycle(-1) },
+  { id: "next", label: "Vorwärts / Nächster Tab", group: "Tabs", keys: ["mod+]", "mod+tab"], run: () => cycle(1) },
   { id: "focus", label: "Ins Eingabefeld", group: "Eingabe", keys: ["mod+l"], run: () => document.querySelector<HTMLElement>("textarea")?.focus() },
   { id: "model", label: "Modell wählen", group: "Eingabe", keys: ["mod+m"], run: () => press('[aria-label="Modell"]') },
   { id: "thinking", label: "Denkstufe wählen", group: "Eingabe", keys: ["mod+shift+t"], run: () => press('[aria-label="Modell"]') },
   { id: "thinkUp", label: "Denkstufe erhöhen", group: "Eingabe", keys: ["mod+alt+arrowup"], run: () => stepThinking(1) },
   { id: "thinkDown", label: "Denkstufe senken", group: "Eingabe", keys: ["mod+alt+arrowdown"], run: () => stepThinking(-1) },
   { id: "voice", label: "Spracheingabe", group: "Eingabe", keys: ["mod+shift+m"], run: () => press('[aria-label="Spracheingabe"]') },
-  { id: "attach", label: "Datei anhängen", group: "Eingabe", keys: ["mod+shift+a"], run: () => press('[aria-label="Dateien oder Bilder anhängen"]') },
+  { id: "attach", label: "Datei anhängen", group: "Eingabe", keys: ["mod+shift+u"], run: () => press('[aria-label="Dateien oder Bilder anhängen"]') },
   { id: "stop", label: "Antwort stoppen", group: "Eingabe", keys: ["mod+."], run: () => press('[aria-label^="Stopp"]') },
   { id: "allow", label: "Freigabe erlauben", group: "Freigaben", keys: ["mod+shift+y"], run: () => { const el = document.querySelector<HTMLElement>('[data-brise-perm="allow"]'); if (el) el.click(); else pressText("Erlauben"); } },
   { id: "deny", label: "Freigabe ablehnen", group: "Freigaben", keys: ["mod+shift+n"], run: () => { const el = document.querySelector<HTMLElement>('[data-brise-perm="reject"]'); if (el) el.click(); else pressText("Ablehnen"); } },

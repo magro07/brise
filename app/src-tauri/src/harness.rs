@@ -264,11 +264,11 @@ pub fn probe_auth_status() -> Value {
 }
 
 fn modes_payload(current: &str) -> Value {
+    let active = if current == "plan" { "plan" } else { "default" };
     json!({
-        "currentModeId": current,
+        "currentModeId": active,
         "availableModes": [
-            { "id": "default", "name": "Standard", "description": "Fragt vor Dateiänderungen und Shell-Befehlen um Freigabe." },
-            { "id": "auto-approve", "name": "Autonom", "description": "Führt Dateiänderungen und Shell-Befehle selbstständig ohne Rückfrage aus." },
+            { "id": "default", "name": "Standard", "description": "Standard-Modus: Das Modell entscheidet bei Bedarf selbst, wann es für mehrstufige Aufgaben autonom ausführt." },
             { "id": "plan", "name": "Planen", "description": "Nur lesender Zugriff für Analyse, Architektur und Planung." }
         ]
     })
@@ -358,6 +358,8 @@ struct LiveSession {
     data: HarnessSession,
     cancel: Arc<AtomicBool>,
     always_allow: HashSet<String>,
+    /// Vom Modell selbst aktivierter autonomer Ausführungsmodus für mehrstufige Aufgaben.
+    model_autonomous: bool,
 }
 
 #[derive(Clone)]
@@ -426,6 +428,9 @@ fn build_system_prompt(cwd: &str, mode: &str) -> String {
          - Lies relevante Dateien vor Änderungen mit read_file, list_dir oder search_files.\n\
          - Nutze edit_file für präzise Änderungen und write_file für neue oder vollständig überarbeitete Dateien.\n\
          - Halte bei mehrstufigen Aufgaben deinen Plan mit update_plan aktuell.\n\
+         - Parallele Subagents: Mit `spawn_subagent(name, role, task)` kannst du nativ spezialisierte Subagents (Rollen: `explore`, `researcher`, `coder`, `reviewer`) parallel starten – besonders im Ultra-Modus oder bei größeren Codebase-Analysen und Reviews.\n\
+         - Design & 3D automatisch öffnen: Wenn der Nutzer eine UI-/Design-Vorschau oder 3D-Modellierung wünscht, öffne mit `brise_open_view(view: \"design\" | \"3d\")` automatisch die passende Arbeitsansicht.\n\
+         - Modell-gesteuerte Autonomie: Es gibt keinen manuellen Autonom-Schalter – du entscheidest selbst! Wenn eine Aufgabe mehrere zusammenhängende Schritte (Änderungen, Tests, Build-Fixes) erfordert, aktiviere mit `set_autonomy(enabled: true, reason: ...)` selbstständig die autonome Ausführung ohne ständige Einzelrückfragen. Schalte sie mit `set_autonomy(enabled: false)` wieder ab, sobald der autonome Block fertig ist oder bevor du potenziell riskante/destruktive Befehle ausführst.\n\\
          - Prüfe deine Änderungen wenn möglich mit run_shell (Build, Tests, Typecheck) und fasse knapp zusammen, was du geändert und geprüft hast.\n\
          - Im Modus `plan` darfst du nur lesen und analysieren, keine Dateien schreiben oder verändernde Befehle ausführen.",
         std::env::consts::OS
@@ -445,7 +450,7 @@ fn build_system_prompt(cwd: &str, mode: &str) -> String {
 
 // ---------- Werkzeug-Definitionen ----------
 
-fn tool_definitions() -> Vec<Value> {
+fn tool_definitions_for(allow_subagent: bool, read_only: bool) -> Vec<Value> {
     let mut defs = vec![
         json!({
             "name": "read_file",
@@ -458,32 +463,6 @@ fn tool_definitions() -> Vec<Value> {
                     "limit": { "type": "integer", "description": "Optionale maximale Zeilenanzahl (Standard: 300)" }
                 },
                 "required": ["path"]
-            }
-        }),
-        json!({
-            "name": "write_file",
-            "description": "Erstellt eine neue Datei oder überschreibt eine bestehende Datei vollständig.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Dateipfad" },
-                    "content": { "type": "string", "description": "Vollständiger Dateiinhalt" }
-                },
-                "required": ["path", "content"]
-            }
-        }),
-        json!({
-            "name": "edit_file",
-            "description": "Ersetzt einen exakten Textabschnitt in einer bestehenden Datei.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Dateipfad" },
-                    "old_text": { "type": "string", "description": "Exakter bestehender Text, der ersetzt wird" },
-                    "new_text": { "type": "string", "description": "Neuer Ersatztext" },
-                    "replace_all": { "type": "boolean", "description": "Alle Vorkommen ersetzen (Standard: false)" }
-                },
-                "required": ["path", "old_text", "new_text"]
             }
         }),
         json!({
@@ -511,41 +490,6 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "run_shell",
-            "description": "Führt einen Shell-Befehl im Projektordner aus (z. B. Tests, Build, git status).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "Shell-Befehl" },
-                    "cwd": { "type": "string", "description": "Optionales Arbeitsverzeichnis" },
-                    "timeout_secs": { "type": "integer", "description": "Timeout in Sekunden (5–300, Standard: 60)" }
-                },
-                "required": ["command"]
-            }
-        }),
-        json!({
-            "name": "update_plan",
-            "description": "Aktualisiert die sichtbare ToDo-/Plan-Liste in Brise.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "entries": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "content": { "type": "string" },
-                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
-                                "priority": { "type": "string", "enum": ["high", "medium", "low"] }
-                            },
-                            "required": ["content", "status"]
-                        }
-                    }
-                },
-                "required": ["entries"]
-            }
-        }),
-        json!({
             "name": "web_fetch",
             "description": "Ruft eine HTTP(S)-Seite oder lokale API ab und liefert Titel und lesbaren Text.",
             "parameters": {
@@ -556,64 +500,170 @@ fn tool_definitions() -> Vec<Value> {
                 "required": ["url"]
             }
         }),
-        json!({
-            "name": "brise_browser_open",
-            "description": "Öffnet eine URL direkt im eingebauten Browser-Panel von Brise.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": { "type": "string", "description": "URL oder relative HTML-Datei" }
-                },
-                "required": ["url"]
-            }
-        }),
-        json!({
-            "name": "brise_set_custom_css",
-            "description": "Ändert das Live-CSS der Brise-Oberfläche sofort.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "css": { "type": "string", "description": "CSS-Code (leer entfernt eigenes CSS)" }
-                },
-                "required": ["css"]
-            }
-        }),
     ];
-    if !crate::connections::all().is_empty() {
-        defs.push(json!({
-            "name": "list_connections",
-            "description": "Listet konfigurierte SSH-Worker-Verbindungen (inkl. GPU & Status).",
-            "parameters": { "type": "object", "properties": {} }
-        }));
-        defs.push(json!({
-            "name": "ssh_exec",
-            "description": "Führt einen Befehl auf einem konfigurierten SSH-Worker aus.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "connection": { "type": "string", "description": "ID oder Name der SSH-Verbindung" },
-                    "command": { "type": "string", "description": "Remote-Shell-Befehl" },
-                    "cwd": { "type": "string", "description": "Optionales Remote-Verzeichnis" }
-                },
-                "required": ["connection", "command"]
-            }
-        }));
+    if !read_only {
+        defs.extend([
+            json!({
+                "name": "write_file",
+                "description": "Erstellt eine neue Datei oder überschreibt eine bestehende Datei vollständig.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Dateipfad" },
+                        "content": { "type": "string", "description": "Vollständiger Dateiinhalt" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }),
+            json!({
+                "name": "edit_file",
+                "description": "Ersetzt einen exakten Textabschnitt in einer bestehenden Datei.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Dateipfad" },
+                        "old_text": { "type": "string", "description": "Exakter bestehender Text, der ersetzt wird" },
+                        "new_text": { "type": "string", "description": "Neuer Ersatztext" },
+                        "replace_all": { "type": "boolean", "description": "Alle Vorkommen ersetzen (Standard: false)" }
+                    },
+                    "required": ["path", "old_text", "new_text"]
+                }
+            }),
+            json!({
+                "name": "run_shell",
+                "description": "Führt einen Shell-Befehl im Projektordner aus (z. B. Tests, Build, git status).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "Shell-Befehl" },
+                        "cwd": { "type": "string", "description": "Optionales Arbeitsverzeichnis" },
+                        "timeout_secs": { "type": "integer", "description": "Timeout in Sekunden (5–300, Standard: 60)" }
+                    },
+                    "required": ["command"]
+                }
+            }),
+        ]);
+    }
+    if allow_subagent {
+        defs.extend([
+            json!({
+                "name": "spawn_subagent",
+                "description": "Startet nativ einen spezialisierten Subagenten mit eigenem Kontext. Mehrere spawn_subagent-Aufrufe in einem Schritt laufen automatisch parallel.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Kurzer sprechender Name (z. B. explorer, reviewer, fixer)" },
+                        "role": { "type": "string", "enum": ["explore", "researcher", "coder", "reviewer"], "description": "Rolle: explore/researcher/reviewer sind lesend, coder darf ändern" },
+                        "task": { "type": "string", "description": "Klare, vollständige Aufgabenbeschreibung für den Subagenten" },
+                        "model": { "type": "string", "description": "Optionales Modell (anbieter/modell), sonst Session-Modell" }
+                    },
+                    "required": ["name", "role", "task"]
+                }
+            }),
+            json!({
+                "name": "set_autonomy",
+                "description": "Aktiviert oder deaktiviert die autonome Ausführung für diese Session. Nutze dies eigenständig bei mehrstufigen Entwicklungs-, Refactoring- oder Debugging-Aufgaben, damit Änderungen und Tests flüssig ohne Einzelrückfragen durchlaufen.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": { "type": "boolean", "description": "true zum Aktivieren, false zum Beenden der autonomen Ausführung" },
+                        "reason": { "type": "string", "description": "Kurze Begründung für den Nutzer" }
+                    },
+                    "required": ["enabled"]
+                }
+            }),
+            json!({
+                "name": "update_plan",
+                "description": "Aktualisiert die sichtbare ToDo-/Plan-Liste in Brise.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "entries": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "content": { "type": "string" },
+                                    "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+                                    "priority": { "type": "string", "enum": ["high", "medium", "low"] }
+                                },
+                                "required": ["content", "status"]
+                            }
+                        }
+                    },
+                    "required": ["entries"]
+                }
+            }),
+            json!({
+                "name": "brise_browser_open",
+                "description": "Öffnet eine URL direkt im eingebauten Browser-Panel von Brise.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "URL oder relative HTML-Datei" }
+                    },
+                    "required": ["url"]
+                }
+            }),
+            json!({
+                "name": "brise_open_view",
+                "description": "Öffnet automatisch eine passende Arbeitsansicht in Brise (z. B. `design` für UI-Entwürfe, `3d` für 3D-Modelle, `swarm` oder `chat`).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "view": { "type": "string", "enum": ["chat", "design", "3d", "swarm"] }
+                    },
+                    "required": ["view"]
+                }
+            }),
+            json!({
+                "name": "brise_set_custom_css",
+                "description": "Ändert das Live-CSS der Brise-Oberfläche sofort.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "css": { "type": "string", "description": "CSS-Code (leer entfernt eigenes CSS)" }
+                    },
+                    "required": ["css"]
+                }
+            }),
+        ]);
+        if !crate::connections::all().is_empty() {
+            defs.push(json!({
+                "name": "list_connections",
+                "description": "Listet konfigurierte SSH-Worker-Verbindungen (inkl. GPU & Status).",
+                "parameters": { "type": "object", "properties": {} }
+            }));
+            defs.push(json!({
+                "name": "ssh_exec",
+                "description": "Führt einen Befehl auf einem konfigurierten SSH-Worker aus.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "connection": { "type": "string", "description": "ID oder Name der SSH-Verbindung" },
+                        "command": { "type": "string", "description": "Remote-Shell-Befehl" },
+                        "cwd": { "type": "string", "description": "Optionales Remote-Verzeichnis" }
+                    },
+                    "required": ["connection", "command"]
+                }
+            }));
+        }
     }
     defs
 }
 
-fn openai_tools() -> Value {
+fn openai_tools_for(allow_subagent: bool, read_only: bool) -> Value {
     Value::Array(
-        tool_definitions()
+        tool_definitions_for(allow_subagent, read_only)
             .into_iter()
             .map(|d| json!({ "type": "function", "function": d }))
             .collect(),
     )
 }
 
-fn anthropic_tools() -> Value {
+fn anthropic_tools_for(allow_subagent: bool, read_only: bool) -> Value {
     Value::Array(
-        tool_definitions()
+        tool_definitions_for(allow_subagent, read_only)
             .into_iter()
             .map(|d| {
                 json!({
@@ -637,7 +687,7 @@ fn tool_kind(name: &str) -> &'static str {
         "write_file" | "edit_file" => "edit",
         "run_shell" | "ssh_exec" => "execute",
         "web_fetch" | "brise_browser_open" => "fetch",
-        "update_plan" => "think",
+        "update_plan" | "set_autonomy" => "think",
         _ => "other",
     }
 }
@@ -655,8 +705,17 @@ fn tool_title(name: &str, args: &Value) -> String {
             format!("Shell: {short}")
         }
         "update_plan" => "Plan aktualisieren".into(),
+        "set_autonomy" => {
+            if args["enabled"].as_bool().unwrap_or(false) {
+                "Autonome Ausführung aktivieren".into()
+            } else {
+                "Autonome Ausführung beenden".into()
+            }
+        }
         "web_fetch" => format!("Abruf: {}", args["url"].as_str().unwrap_or("")),
         "brise_browser_open" => format!("Browser: {}", args["url"].as_str().unwrap_or("")),
+        "brise_open_view" => format!("Ansicht öffnen: {}", args["view"].as_str().unwrap_or("")),
+        "spawn_subagent" => format!("Subagent @{} ({})", args["name"].as_str().unwrap_or("worker"), args["role"].as_str().unwrap_or("explore")),
         "ssh_exec" => format!("SSH ({}): {}", args["connection"].as_str().unwrap_or(""), args["command"].as_str().unwrap_or("").chars().take(48).collect::<String>()),
         other => other.to_string(),
     }
@@ -972,7 +1031,7 @@ async fn execute_tool(
                 Err(e) => ToolOutcome { text: e, ok: false, diff: None },
             }
         }
-        "brise_browser_open" | "brise_set_custom_css" | "list_connections" | "ssh_exec" => {
+        "brise_browser_open" | "brise_open_view" | "brise_set_custom_css" | "list_connections" | "ssh_exec" => {
             match crate::customize::invoke_app_tool(name, args) {
                 Ok(t) => ToolOutcome { text: t, ok: true, diff: None },
                 Err(e) => ToolOutcome { text: e, ok: false, diff: None },
@@ -1066,6 +1125,7 @@ fn to_anthropic_messages(history: &[ChatMessage]) -> Vec<Value> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_openai(
     client: &reqwest::Client,
     provider: &Provider,
@@ -1074,7 +1134,8 @@ async fn stream_openai(
     system: &str,
     history: &[ChatMessage],
     thinking: &str,
-    session_id: &str,
+    tools: Value,
+    session_id: Option<&str>,
     out: &RpcOut,
     cancel: &Arc<AtomicBool>,
 ) -> Result<LlmTurn, String> {
@@ -1082,7 +1143,7 @@ async fn stream_openai(
     let mut body = json!({
         "model": model,
         "messages": to_openai_messages(system, history),
-        "tools": openai_tools(),
+        "tools": tools,
         "stream": true,
         "stream_options": { "include_usage": true }
     });
@@ -1162,13 +1223,17 @@ async fn stream_openai(
             if let Some(r) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()) {
                 if !r.is_empty() {
                     turn.thought.push_str(r);
-                    out.session_update(session_id, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": r } }));
+                    if let Some(sid) = session_id {
+                        out.session_update(sid, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": r } }));
+                    }
                 }
             }
             if let Some(t) = delta["content"].as_str() {
                 if !t.is_empty() {
                     turn.text.push_str(t);
-                    out.session_update(session_id, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
+                    if let Some(sid) = session_id {
+                        out.session_update(sid, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
+                    }
                 }
             }
             if let Some(arr) = delta["tool_calls"].as_array() {
@@ -1196,6 +1261,7 @@ async fn stream_openai(
     Ok(turn)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_anthropic(
     client: &reqwest::Client,
     provider: &Provider,
@@ -1204,7 +1270,8 @@ async fn stream_anthropic(
     system: &str,
     history: &[ChatMessage],
     thinking: &str,
-    session_id: &str,
+    tools: Value,
+    session_id: Option<&str>,
     out: &RpcOut,
     cancel: &Arc<AtomicBool>,
 ) -> Result<LlmTurn, String> {
@@ -1221,7 +1288,7 @@ async fn stream_anthropic(
         "system": system,
         "max_tokens": max_tokens,
         "messages": to_anthropic_messages(history),
-        "tools": anthropic_tools(),
+        "tools": tools,
         "stream": true
     });
     if let Some(b) = budget {
@@ -1301,13 +1368,17 @@ async fn stream_anthropic(
                         "thinking_delta" => {
                             if let Some(t) = delta["thinking"].as_str().filter(|s| !s.is_empty()) {
                                 turn.thought.push_str(t);
-                                out.session_update(session_id, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": t } }));
+                                if let Some(sid) = session_id {
+                                    out.session_update(sid, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": t } }));
+                                }
                             }
                         }
                         "text_delta" => {
                             if let Some(t) = delta["text"].as_str().filter(|s| !s.is_empty()) {
                                 turn.text.push_str(t);
-                                out.session_update(session_id, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
+                                if let Some(sid) = session_id {
+                                    out.session_update(sid, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
+                                }
                             }
                         }
                         "input_json_delta" => {
@@ -1326,6 +1397,85 @@ async fn stream_anthropic(
     }
     turn.tool_calls = tc_map.into_values().filter(|tc| !tc.name.is_empty()).collect();
     Ok(turn)
+}
+
+/// Führt einen nativen Subagenten mit eigenem, isoliertem Kontext aus (bis zu 12 Schritte).
+#[allow(clippy::too_many_arguments)]
+async fn run_native_subagent(
+    client: &reqwest::Client,
+    default_model_ref: &str,
+    cwd: &str,
+    session_id: &str,
+    out: &RpcOut,
+    cancel: &Arc<AtomicBool>,
+    args: &Value,
+    parent_plan_mode: bool,
+) -> ToolOutcome {
+    let name = args["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("subagent");
+    let role = args["role"].as_str().map(str::trim).unwrap_or("explore");
+    let task = args["task"].as_str().map(str::trim).unwrap_or("");
+    if task.is_empty() {
+        return ToolOutcome { text: "Fehler: task für Subagent fehlt".into(), ok: false, diff: None };
+    }
+    let read_only = parent_plan_mode || role != "coder";
+    let chosen_ref = args["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default_model_ref);
+    let (provider, model_name) = providers::split_ref(chosen_ref);
+    let api_key = providers::read_key(&provider.id);
+    if api_key.is_none() && !provider.key_optional() {
+        return ToolOutcome { text: format!("Subagent @{name}: Kein API-Schlüssel für {}.", provider.name), ok: false, diff: None };
+    }
+    let system = format!(
+        "Du bist der spezialisierte Subagent @{name} (Rolle: {role}) im Brise Native Harness.\n\
+         Arbeitsverzeichnis: {cwd}\n\
+         Modus: {}\n\
+         Arbeite fokussiert und präzise an genau dieser Teilaufgabe und liefere am Ende einen klaren, verifizierten Bericht für den Hauptagenten.",
+        if read_only { "nur lesend (Analyse/Recherche/Review)" } else { "lesend & schreibend (Umsetzung/Tests)" }
+    );
+    let mut history = vec![ChatMessage::User { text: task.to_string() }];
+    let mut last_text = String::new();
+    let tools_oa = openai_tools_for(false, read_only);
+    let tools_an = anthropic_tools_for(false, read_only);
+
+    for _ in 0..12 {
+        if cancel.load(Ordering::SeqCst) {
+            return ToolOutcome { text: format!("Subagent @{name} abgebrochen."), ok: false, diff: None };
+        }
+        let turn = if provider.kind == ANTHROPIC {
+            stream_anthropic(client, &provider, api_key.as_deref(), &model_name, &system, &history, "low", tools_an.clone(), None, out, cancel).await
+        } else {
+            stream_openai(client, &provider, api_key.as_deref(), &model_name, &system, &history, "low", tools_oa.clone(), None, out, cancel).await
+        };
+        let turn = match turn {
+            Ok(t) => t,
+            Err(e) => return ToolOutcome { text: format!("Subagent @{name} fehlgeschlagen: {e}"), ok: false, diff: None },
+        };
+        if !turn.text.trim().is_empty() {
+            last_text = turn.text.clone();
+        }
+        history.push(ChatMessage::Assistant {
+            text: turn.text.clone(),
+            thought: turn.thought.clone(),
+            tool_calls: turn.tool_calls.clone(),
+        });
+        if turn.tool_calls.is_empty() {
+            break;
+        }
+        for tc in &turn.tool_calls {
+            let targs: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+            let res = if read_only && is_mutating_tool(&tc.name) {
+                ToolOutcome { text: format!("Werkzeug {} im lesenden Subagenten nicht erlaubt.", tc.name), ok: false, diff: None }
+            } else {
+                execute_tool(&tc.name, &targs, cwd, session_id, out, cancel).await
+            };
+            history.push(ChatMessage::Tool {
+                tool_call_id: tc.id.clone(),
+                name: tc.name.clone(),
+                content: res.text,
+            });
+        }
+    }
+    let summary = if last_text.trim().is_empty() { "Subagent ohne Textantwort beendet.".into() } else { truncate_chars(&last_text, 10_000) };
+    ToolOutcome { text: format!("[Subagent @{name} ({role})]\n{summary}"), ok: true, diff: None }
 }
 
 // ---------- Turn-Ausführung ----------
@@ -1410,9 +1560,9 @@ async fn run_prompt_turn(state: HarnessState, session_id: String, prompt_blocks:
 
         let history = sess_arc.lock().await.data.messages.clone();
         let turn = if provider.kind == ANTHROPIC {
-            stream_anthropic(&client, &provider, api_key.as_deref(), &model_name, &system, &history, &thinking, &session_id, &state.out, &cancel).await?
+            stream_anthropic(&client, &provider, api_key.as_deref(), &model_name, &system, &history, &thinking, anthropic_tools_for(true, false), Some(&session_id), &state.out, &cancel).await?
         } else {
-            stream_openai(&client, &provider, api_key.as_deref(), &model_name, &system, &history, &thinking, &session_id, &state.out, &cancel).await?
+            stream_openai(&client, &provider, api_key.as_deref(), &model_name, &system, &history, &thinking, openai_tools_for(true, false), Some(&session_id), &state.out, &cancel).await?
         };
         total_in += turn.input_tokens;
         total_out += turn.output_tokens;
@@ -1431,6 +1581,63 @@ async fn run_prompt_turn(state: HarnessState, session_id: String, prompt_blocks:
 
         if turn.tool_calls.is_empty() {
             break;
+        }
+
+        // Mehrere spawn_subagent-Aufrufe in einem Schritt nativ parallel ausführen!
+        let all_subagents = turn.tool_calls.len() > 1 && turn.tool_calls.iter().all(|tc| tc.name == "spawn_subagent");
+        if all_subagents {
+            let parent_plan_mode = sess_arc.lock().await.data.mode == "plan";
+            let mut futs = Vec::new();
+            for tc in &turn.tool_calls {
+                let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+                let title = tool_title(&tc.name, &args);
+                state.out.session_update(
+                    &session_id,
+                    json!({
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": tc.id,
+                        "title": title,
+                        "kind": "other",
+                        "status": "in_progress",
+                        "rawInput": args,
+                        "_meta": { "subagent": true, "name": args["name"], "role": args["role"] }
+                    }),
+                );
+                let client = client.clone();
+                let model_ref = model_ref.clone();
+                let cwd = cwd.clone();
+                let session_id = session_id.clone();
+                let out = state.out.clone();
+                let cancel = cancel.clone();
+                let tc_clone = tc.clone();
+                futs.push(async move {
+                    let outcome = run_native_subagent(&client, &model_ref, &cwd, &session_id, &out, &cancel, &args, parent_plan_mode).await;
+                    (tc_clone, title, outcome)
+                });
+            }
+            let results = futures_util::future::join_all(futs).await;
+            for (tc, title, outcome) in results {
+                state.out.session_update(
+                    &session_id,
+                    json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": tc.id,
+                        "title": title,
+                        "kind": "other",
+                        "status": if outcome.ok { "completed" } else { "failed" },
+                        "content": [{ "type": "content", "content": { "type": "text", "text": outcome.text } }]
+                    }),
+                );
+                let mut s = sess_arc.lock().await;
+                s.data.messages.push(ChatMessage::Tool {
+                    tool_call_id: tc.id,
+                    name: tc.name,
+                    content: outcome.text,
+                });
+                s.data.updated_at = iso_now();
+                s.data.save();
+            }
+            continue;
         }
 
         for tc in &turn.tool_calls {
@@ -1452,60 +1659,95 @@ async fn run_prompt_turn(state: HarnessState, session_id: String, prompt_blocks:
                     "title": title,
                     "kind": kind,
                     "status": "in_progress",
-                    "rawInput": args
+                    "rawInput": args,
+                    "_meta": if tc.name == "spawn_subagent" { json!({ "subagent": true, "name": args["name"], "role": args["role"] }) } else { Value::Null }
                 }),
             );
 
-            // Plan-Modus oder Freigabe-Prüfung.
-            let mut allowed = true;
-            let mut denied_msg = String::new();
-            if is_mutating_tool(&tc.name) {
-                let (cur_mode, already_allowed) = {
-                    let s = sess_arc.lock().await;
-                    (s.data.mode.clone(), s.always_allow.contains(&tc.name))
+            // Plan-Modus oder Freigabe-Prüfung (das Modell kann selbst `set_autonomy` aktivieren).
+            let outcome = if tc.name == "spawn_subagent" {
+                let parent_plan_mode = sess_arc.lock().await.data.mode == "plan";
+                run_native_subagent(&client, &model_ref, &cwd, &session_id, &state.out, &cancel, &args, parent_plan_mode).await
+            } else if tc.name == "set_autonomy" {
+                let enabled = args["enabled"].as_bool().unwrap_or(false);
+                let reason = args["reason"].as_str().map(str::trim).unwrap_or("");
+                let cur_mode = {
+                    let mut s = sess_arc.lock().await;
+                    if s.data.mode != "plan" {
+                        s.model_autonomous = enabled;
+                    }
+                    s.data.mode.clone()
                 };
-                if cur_mode == "plan" {
-                    allowed = false;
-                    denied_msg = format!("Werkzeug „{}“ ist im Plan-Modus gesperrt. Schalte auf Standard oder Autonom um.", tc.name);
-                } else if cur_mode == "default" && !already_allowed {
-                    let resp = state
-                        .out
-                        .request_client(
-                            "session/request_permission",
-                            json!({
-                                "sessionId": session_id,
-                                "toolCall": { "toolCallId": tc.id, "title": title, "kind": kind, "rawInput": args },
-                                "options": [
-                                    { "optionId": "allow_once", "name": "Einmal erlauben", "kind": "allow_once" },
-                                    { "optionId": "allow_always", "name": "In dieser Session immer erlauben", "kind": "allow_always" },
-                                    { "optionId": "reject_once", "name": "Ablehnen", "kind": "reject_once" }
-                                ]
-                            }),
-                        )
-                        .await;
-                    match resp {
-                        Ok(v) => {
-                            let outcome = &v["result"]["outcome"];
-                            let opt = outcome["optionId"].as_str().unwrap_or("");
-                            if outcome["outcome"] == "selected" && opt == "allow_always" {
-                                sess_arc.lock().await.always_allow.insert(tc.name.clone());
-                            } else if !(outcome["outcome"] == "selected" && opt == "allow_once") {
-                                allowed = false;
-                                denied_msg = "Vom Nutzer abgelehnt.".into();
-                            }
+                if cur_mode == "plan" && enabled {
+                    ToolOutcome {
+                        text: "Im Plan-Modus kann die autonome Ausführung nicht aktiviert werden.".into(),
+                        ok: false,
+                        diff: None,
+                    }
+                } else {
+                    let msg = if enabled {
+                        if reason.is_empty() {
+                            "Autonome Ausführung durch das Modell aktiviert.".into()
+                        } else {
+                            format!("Autonome Ausführung durch das Modell aktiviert: {reason}")
                         }
-                        Err(e) => {
-                            allowed = false;
-                            denied_msg = e;
+                    } else if reason.is_empty() {
+                        "Autonome Ausführung beendet (zurück im Standard-Modus).".into()
+                    } else {
+                        format!("Autonome Ausführung beendet: {reason}")
+                    };
+                    ToolOutcome { text: msg, ok: true, diff: None }
+                }
+            } else {
+                let mut allowed = true;
+                let mut denied_msg = String::new();
+                if is_mutating_tool(&tc.name) {
+                    let (cur_mode, already_allowed, model_auto) = {
+                        let s = sess_arc.lock().await;
+                        (s.data.mode.clone(), s.always_allow.contains(&tc.name), s.model_autonomous)
+                    };
+                    if cur_mode == "plan" {
+                        allowed = false;
+                        denied_msg = format!("Werkzeug „{}“ ist im Plan-Modus gesperrt.", tc.name);
+                    } else if !model_auto && !already_allowed {
+                        let resp = state
+                            .out
+                            .request_client(
+                                "session/request_permission",
+                                json!({
+                                    "sessionId": session_id,
+                                    "toolCall": { "toolCallId": tc.id, "title": title, "kind": kind, "rawInput": args },
+                                    "options": [
+                                        { "optionId": "allow_once", "name": "Einmal erlauben", "kind": "allow_once" },
+                                        { "optionId": "allow_always", "name": "In dieser Session immer erlauben", "kind": "allow_always" },
+                                        { "optionId": "reject_once", "name": "Ablehnen", "kind": "reject_once" }
+                                    ]
+                                }),
+                            )
+                            .await;
+                        match resp {
+                            Ok(v) => {
+                                let outcome = &v["result"]["outcome"];
+                                let opt = outcome["optionId"].as_str().unwrap_or("");
+                                if outcome["outcome"] == "selected" && opt == "allow_always" {
+                                    sess_arc.lock().await.always_allow.insert(tc.name.clone());
+                                } else if !(outcome["outcome"] == "selected" && opt == "allow_once") {
+                                    allowed = false;
+                                    denied_msg = "Vom Nutzer abgelehnt.".into();
+                                }
+                            }
+                            Err(e) => {
+                                allowed = false;
+                                denied_msg = e;
+                            }
                         }
                     }
                 }
-            }
-
-            let outcome = if allowed {
-                execute_tool(&tc.name, &args, &cwd, &session_id, &state.out, &cancel).await
-            } else {
-                ToolOutcome { text: denied_msg, ok: false, diff: None }
+                if allowed {
+                    execute_tool(&tc.name, &args, &cwd, &session_id, &state.out, &cancel).await
+                } else {
+                    ToolOutcome { text: denied_msg, ok: false, diff: None }
+                }
             };
 
             let mut content = Vec::new();
@@ -1586,6 +1828,7 @@ async fn handle_request(state: HarnessState, id: Value, method: String, params: 
                 data,
                 cancel: Arc::new(AtomicBool::new(false)),
                 always_allow: HashSet::new(),
+                model_autonomous: false,
             }));
             state.sessions.lock().await.insert(sid.clone(), live);
             state.out.respond_ok(
@@ -1617,6 +1860,7 @@ async fn handle_request(state: HarnessState, id: Value, method: String, params: 
                 data,
                 cancel: Arc::new(AtomicBool::new(false)),
                 always_allow: HashSet::new(),
+                model_autonomous: false,
             }));
             state.sessions.lock().await.insert(sid.clone(), live);
             for m in replay {

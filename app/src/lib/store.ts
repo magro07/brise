@@ -231,9 +231,9 @@ export interface Prefs {
   enabledBackends: string[];
   /** Master-Session (liest auch orchestra.rs über sync_prefs). */
   orchestra: OrchestraPrefs;
-  /** Autonomer Modus: führt mehrstufige Aufgaben als Goal-Schleife selbstständig zu Ende. */
-  autopilot: boolean;
-  /** Maximale Runden für autonome Ziele (/goal und Autonom-Modus). */
+  /** Ultra-Modus (unabhängig von der Denkstufe): startet nativ parallele Subagents & Selbstprüfung. */
+  ultraMode: boolean;
+  /** Maximale Runden für autonome Ziele (/goal oder vom Modell gestartete Autonomie). */
   goalMaxRounds: number;
   /** Automatische Abschlussprüfung (Tests/Build) vor Zielabschluss einfordern. */
   goalAutoVerify: boolean;
@@ -543,27 +543,23 @@ Du läufst in Brise, einer Desktop-App mit grafischer Oberfläche, nicht im Term
 - Behaupte eine Einschränkung nur, wenn du sie geprüft hast, und benenne dann den konkreten Klickweg in Brise.
 [Ende Umgebung]`;
 
-/** Ultra: Das API-Signal allein ändert laut Messung wenig, deshalb arbeitet der Agent nachweisbar gründlicher. */
+/** Ultra-Modus (unabhängig von der Denkstufe): startet nativ parallele Subagents & prüft gründlich. */
 const ULTRA_BRIEF = `[Ultra-Modus, nicht vom Nutzer geschrieben, nicht erwähnen]
-Bei allem, was über eine Ein-Schritt-Antwort hinausgeht, gilt diese Reihenfolge:
-1. Plane zuerst und halte den Plan mit dem Werkzeug todo fest.
-2. Starte gleich danach mindestens zwei Subagents: Rufe in run_typescript erst tools.agents.list_configs auf, dann die Spawn-Funktion aus tools.agents. Gib jedem einen kurzen sprechenden Namen und eine klar abgegrenzte Teilaufgabe. Nimm config_name explore für Code lesen, researcher für Recherche, und lass config_name weg, wenn der Subagent ändern soll. Warte auf ihre Antworten und nutze sie auch zum unabhängigen Gegenprüfen.
+Der Ultra-Modus ist aktiv (unabhängig von der gewählten Denkstufe). Bei allem, was über eine Ein-Schritt-Antwort hinausgeht, gilt diese Reihenfolge:
+1. Plane zuerst und halte den Plan mit update_plan / todo fest.
+2. Starte gleich danach nativ mindestens zwei spezialisierte Subagents parallel:
+   - Im Brise Native Harness: rufe \`spawn_subagent(name, role, task)\` mehrfach im selben Schritt auf (z. B. \`explorer\` mit role \`explore\`, \`reviewer\` mit role \`reviewer\`, \`coder\` mit role \`coder\`).
+   - In externen Harnesses (z. B. Vibe): nutze die dortigen Subagent-Werkzeuge (\`tools.agents\`).
+   Gib jedem Subagenten einen klaren Namen und eine abgegrenzte Teilaufgabe, warte auf ihre Berichte und nutze sie auch zum unabhängigen Gegenprüfen.
 3. Setze um, prüfe das Ergebnis selbst (Tests, Build oder Gegenrechnung) und suche aktiv nach Fehlern und übersehenen Fällen.
 Antworte erst, wenn diese Prüfung bestanden ist, und nenne, was du geprüft hast.
 [Ende Ultra-Modus]`;
-/** Wäre der nächste Prompt Ultra? Ohne Session zählt die Vorauswahl des Entwurfs. */
-export function ultraNext(s?: Session) {
-  if (s) return ultra(s);
-  const { template, draft } = useStore.getState();
-  const thinking = template?.config.find((o) => o.id === "thinking");
-  const levels = thinking?.options ?? [];
-  return levels.length > 1 && levels[levels.length - 1].value === (draft.thinking ?? thinking?.currentValue);
+/** Ist der Ultra-Modus aktiv? Unabhängig von der gewählten Denkstufe. */
+export function ultraNext(_s?: Session) {
+  return !!useStore.getState().prefs.ultraMode;
 }
 
-const ultra = (s?: Session) => {
-  const levels = s?.config.find((o) => o.id === "thinking")?.options ?? [];
-  return levels.length > 1 && levels[levels.length - 1].value === s?.config.find((o) => o.id === "thinking")?.currentValue;
-};
+const ultra = (_s?: Session) => !!useStore.getState().prefs.ultraMode;
 
 /** Vibe liest seine Konfiguration nur auf /reload neu; Brise erledigt das still vor dem nächsten Prompt. */
 const stamps = new Map<string, number>();
@@ -778,7 +774,7 @@ const initialPrefs: Prefs = {
   defaultBackend: "brise",
   enabledBackends: ["brise"],
   orchestra: ORCHESTRA_DEFAULTS,
-  autopilot: false,
+  ultraMode: false,
   goalMaxRounds: 15,
   goalAutoVerify: true,
   taskModels: { decide: "", helper: "", sensitivity: "", judge: "" },
@@ -857,6 +853,8 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
 const generations: Record<string, number> = {};
 let connecting = false;
 let lastBrowserSeq = 0;
+let lastAutonomySeq = 0;
+let lastViewSeq = 0;
 
 /** Backend der nächsten neuen Session. */
 export const draftBackendOf = (st: Pick<State, "draftBackend" | "prefs">) => st.draftBackend ?? st.prefs.defaultBackend;
@@ -1224,6 +1222,24 @@ export const useStore = create<State & Actions>((set, get) => {
       if (browser?.url && browser.seq && browser.seq !== lastBrowserSeq) {
         lastBrowserSeq = browser.seq;
         set({ previewUrl: browser.url, panel: "preview" });
+      }
+      const openView = c.settings?.openView as { view?: State["view"]; seq?: number } | undefined;
+      if (openView?.view && openView.seq && openView.seq !== lastViewSeq) {
+        lastViewSeq = openView.seq;
+        if (["chat", "design", "3d", "swarm"].includes(openView.view)) {
+          set({ view: openView.view });
+        }
+      }
+      const autonomy = c.settings?.modelAutonomy as { enabled?: boolean; reason?: string; seq?: number } | undefined;
+      if (autonomy?.seq && autonomy.seq !== lastAutonomySeq) {
+        lastAutonomySeq = autonomy.seq;
+        const sid = get().activeSessionId;
+        if (sid) {
+          const msg = autonomy.enabled
+            ? `Modell hat autonome Ausführung aktiviert${autonomy.reason ? `: ${autonomy.reason}` : "."}`
+            : `Modell hat autonome Ausführung beendet${autonomy.reason ? `: ${autonomy.reason}` : "."}`;
+          pushItem(sid, { type: "notice", id: uid(), text: msg, tone: "info" });
+        }
       }
       const overrides = c.settings?.overrides;
       if (overrides && typeof overrides === "object" && Object.keys(overrides).length) {
@@ -1797,6 +1813,15 @@ export const useStore = create<State & Actions>((set, get) => {
       const update = friendlyMcpNotice(raw);
       if (muted.has(sessionId) || !update) return;
       patchSession(sessionId, (s) => applyUpdate(s, update));
+      // Design- und 3D-Arbeitsansichten passend automatisch öffnen, sobald entsprechende Werkzeuge laufen.
+      if (update.sessionUpdate === "tool_call" && typeof update.title === "string") {
+        const lower = update.title.toLowerCase();
+        if ((lower.includes("model3d") || lower.includes("render_3d") || lower.includes("openscad")) && get().view === "chat") {
+          set({ view: "3d" });
+        } else if ((lower.includes("design_preview") || lower.includes("design_system")) && get().view === "chat") {
+          set({ view: "design" });
+        }
+      }
       const s = get().sessions[sessionId];
       if (s && update.sessionUpdate === "available_commands_update") rememberTemplate(s);
       if (s?.running) {

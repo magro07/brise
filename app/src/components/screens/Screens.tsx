@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, ArrowLeft, CheckCircle2, FolderOpen, FolderPlus, Globe, KeyRound, LogIn, RefreshCw } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Folder, FolderOpen, FolderPlus, Globe, KeyRound, LogIn, RefreshCw } from "lucide-react";
 import { basename, useStore } from "../../lib/store";
-import { Button, Logo, Spinner, clsx } from "../ui";
+import { Button, Logo, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, Spinner, clsx } from "../ui";
 import { pickProject } from "../layout/Sidebar";
 import { BackendChoice } from "../agents/BackendChoice";
 
@@ -197,23 +197,54 @@ function LoginStep() {
 export function DraftHero({ project }: { project: string }) {
   const send = useStore((s) => s.send);
   const quickActions = useStore((s) => s.quickActions);
-  const { togglePanel, setView } = useStore.getState();
+  const projects = useStore((s) => s.projects);
+  const { togglePanel, setView, openProject, set } = useStore.getState();
   return (
     <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 pb-6">
       <Logo size={40} />
-      <h1 className="mt-4 text-center text-[1.75em] font-medium tracking-tight">
-        Woran arbeiten wir in <span className="text-fg underline decoration-line-strong underline-offset-4">{basename(project)}</span>?
+      <h1 className="mt-4 flex flex-wrap items-center justify-center gap-x-1.5 text-center text-[1.75em] font-medium tracking-tight">
+        <span>Woran arbeiten wir in</span>
+        <Menu>
+          <MenuTrigger asChild>
+            <button
+              type="button"
+              title="Projekt wechseln oder öffnen"
+              className="group inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-fg underline decoration-line-strong underline-offset-4 transition-colors hover:bg-hover hover:text-accent hover:decoration-accent"
+            >
+              <span>{basename(project)}</span>
+              <ChevronDown className="h-4 w-4 text-muted transition-transform group-hover:text-accent" />
+            </button>
+          </MenuTrigger>
+          <MenuContent align="center" className="min-w-[260px]">
+            <MenuLabel>Projekt wechseln</MenuLabel>
+            {projects.map((p) => (
+              <MenuItem
+                key={p}
+                icon={<Folder className="h-4 w-4" />}
+                checked={p === project}
+                description={p}
+                onSelect={() => openProject(p)}
+              >
+                {basename(p)}
+              </MenuItem>
+            ))}
+            <MenuSeparator />
+            <MenuItem icon={<FolderOpen className="h-4 w-4" />} onSelect={() => void pickProject()}>
+              Projektordner öffnen …
+            </MenuItem>
+            <MenuItem icon={<FolderPlus className="h-4 w-4" />} onSelect={() => set({ newProjectOpen: true })}>
+              Neues Projekt anlegen …
+            </MenuItem>
+          </MenuContent>
+        </Menu>
+        <span>?</span>
       </h1>
       <p className="mt-1.5 text-center text-[0.9em] text-muted">
-        Stelle eine Aufgabe, nutze <code className="rounded border border-line bg-panel px-1.5 py-0.5 font-mono text-[0.88em]">/goal</code> für autonome Runden oder starte den Orchestrator.
+        Stelle eine Aufgabe oder tippe <code className="rounded border border-line bg-panel px-1.5 py-0.5 font-mono text-[0.88em]">/plan</code>,{" "}
+        <code className="rounded border border-line bg-panel px-1.5 py-0.5 font-mono text-[0.88em]">/swarm</code> oder{" "}
+        <code className="rounded border border-line bg-panel px-1.5 py-0.5 font-mono text-[0.88em]">/goal</code> im Chat.
       </p>
       <div className="mt-5 flex flex-wrap justify-center gap-1.5">
-        <button
-          onClick={() => setView("swarm")}
-          className="rounded-lg border border-line bg-panel px-3 py-1.5 text-[0.86em] text-fg-2 transition-colors hover:bg-hover hover:text-fg"
-        >
-          Swarm starten
-        </button>
         <button
           onClick={() => togglePanel("preview")}
           className="rounded-lg border border-line bg-panel px-3 py-1.5 text-[0.86em] text-fg-2 transition-colors hover:bg-hover hover:text-fg"

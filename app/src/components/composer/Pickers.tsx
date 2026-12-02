@@ -192,11 +192,12 @@ export function ModelEffortPicker({ session }: { session?: Session }) {
   const currentLevel = value("thinking");
   const index = Math.max(0, levels.findIndex((l) => l.value === currentLevel));
   const top = levels.length > 1 && index === levels.length - 1;
+  const ultraOn = !!prefs.ultraMode;
   const steering = prefs.autoModel && prefs.autoStrategy === "reasoning";
   const autoThinking = steering && (session?.autoThinking ?? true);
   const log = session?.thinkingLog ?? [];
-  const color = top ? TOP_COLOR : LEVEL_COLOR;
-  const level = top ? "Ultra" : levelName(currentLevel, levels[index]?.name);
+  const color = ultraOn || top ? TOP_COLOR : LEVEL_COLOR;
+  const level = levelName(currentLevel, levels[index]?.name);
   const setAutoThinking = (on: boolean) => {
     if (session) useStore.setState((s) => ({ sessions: { ...s.sessions, [session.id]: { ...s.sessions[session.id], autoThinking: on } } }));
   };
@@ -234,6 +235,11 @@ export function ModelEffortPicker({ session }: { session?: Session }) {
                 {autoModel ? <Wand2 className="h-3.5 w-3.5 shrink-0" /> : <Zap className="h-3.5 w-3.5 shrink-0 fill-current" />}
                 <span className="max-w-[170px] truncate">{autoModel ? `Auto · ${modelName}` : modelName}</span>
                 {levels.length > 0 && <span className="shrink-0" style={{ color: top ? TOP_COLOR : "var(--muted)" }}>{autoThinking ? "Auto" : level}</span>}
+                {ultraOn && (
+                  <span className="shrink-0 rounded px-1.5 py-px text-[0.78em] font-semibold" style={{ background: "color-mix(in srgb, #a05cf6 18%, transparent)", color: TOP_COLOR }}>
+                    Ultra
+                  </span>
+                )}
               </>
             )}
             <ChevronDown className="h-3 w-3 shrink-0 text-muted" />
@@ -267,6 +273,27 @@ export function ModelEffortPicker({ session }: { session?: Session }) {
               </div>
               <div className="mt-3">
                 <EffortSlider count={levels.length} index={index} dimmed={autoThinking} onChange={pickLevel} onTopHover={setTopHover} />
+              </div>
+              <div className="mt-3 flex items-center justify-between gap-2 border-t border-line pt-2.5 text-left">
+                <div className="min-w-0">
+                  <div className="text-[0.86em] font-medium" style={{ color: ultraOn ? TOP_COLOR : undefined }}>
+                    Ultra-Modus (Subagents)
+                  </div>
+                  <div className="text-[0.76em] text-muted">Startet nativ parallele Subagents – unabhängig von der Denkstufe.</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={ultraOn}
+                  aria-label="Ultra-Modus"
+                  onClick={() => setPrefs({ ultraMode: !ultraOn })}
+                  className={clsx(
+                    "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors",
+                    ultraOn ? "bg-[#a05cf6]" : "bg-active",
+                  )}
+                >
+                  <span className={clsx("inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform", ultraOn ? "translate-x-[18px]" : "translate-x-[3px]")} />
+                </button>
               </div>
               {log.length > 0 && (
                 <button className="mt-2 w-full text-center text-[0.84em] text-muted hover:text-fg" onClick={() => setPage("log")}>

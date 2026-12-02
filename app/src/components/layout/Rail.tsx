@@ -1,4 +1,4 @@
-import { Blocks, Box, House, Network, Palette, Search, Server, Settings, Sparkles } from "lucide-react";
+import { Blocks, House, Search, Server, Settings, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { shortcut } from "../../lib/platform";
 import { useStore } from "../../lib/store";
@@ -19,7 +19,8 @@ function RailButton({ label, active, onClick, children }: { label: string; activ
   );
 }
 
-/** Schmale Leiste ganz links: Bereiche, Plugins, Verbindungen, Suche, Einstellungen, Konto. */
+/** Schmale Leiste ganz links: Code, Plugins, Mod Studio, Verbindungen, Suche, Einstellungen, Konto.
+ *  Design und 3D öffnen sich automatisch bei Bedarf; Swarm startet über `/swarm` im Chat. */
 export function Rail() {
   const view = useStore((s) => s.view);
   const settingsSection = useStore((s) => s.settingsSection);
@@ -32,15 +33,6 @@ export function Rail() {
       </RailButton>
       {!simple && (
         <>
-          <RailButton label="Swarm (Parallele Agenten)" active={view === "swarm"} onClick={() => setView("swarm")}>
-            <Network className="h-[18px] w-[18px]" />
-          </RailButton>
-          <RailButton label="Design" active={view === "design"} onClick={() => setView("design")}>
-            <Palette className="h-[18px] w-[18px]" />
-          </RailButton>
-          <RailButton label="3D" active={view === "3d"} onClick={() => setView("3d")}>
-            <Box className="h-[18px] w-[18px]" />
-          </RailButton>
           <RailButton label="Plugin Store" active={view === "plugins"} onClick={() => setView("plugins")}>
             <Blocks className="h-[18px] w-[18px]" />
           </RailButton>

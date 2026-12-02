@@ -275,6 +275,28 @@ fn app_tools() -> Value {
             }
         },
         {
+            "name": "brise_open_view",
+            "description": "Öffnet automatisch eine passende Ansicht in Brise: `design` für UI-Entwürfe/Design-Vorschau, `3d` für 3D-Modelle, `swarm` für Swarm oder `chat` für Code.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "view": { "type": "string", "enum": ["chat", "design", "3d", "swarm"] } },
+                "required": ["view"]
+            }
+        },
+        {
+            "name": "brise_set_autonomy",
+            "description": "Das Modell entscheidet selbst, ob es für eine komplexe mehrstufige Aufgabe den autonomen Modus (inkl. optionaler mehrstufiger Goal-Schleife) aktivieren oder wieder deaktivieren möchte.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean", "description": "true zum Aktivieren, false zum Beenden" },
+                    "reason": { "type": "string", "description": "Kurze Begründung für den Nutzer" },
+                    "goal": { "type": "string", "description": "Optionales Ziel, das über mehrere autonome Runden geprüft zu Ende geführt werden soll" }
+                },
+                "required": ["enabled"]
+            }
+        },
+        {
             "name": "brise_set_vibe_config",
             "description": "Ändert einen Eintrag in Vibes config.toml (z. B. default_agent, auto_compact_threshold, enable_subagents, disabled_skills). \
                 key ist ein Pfad wie [\"enable_subagents\"] oder [\"tools\",\"bash\",\"allowlist\"]; value null entfernt den Eintrag. \
@@ -344,6 +366,37 @@ fn call_tool(name: &str, args: &Value) -> CmdResult<String> {
             map.insert("quickActions".into(), Value::Array(actions.clone()));
             write_settings(&map)?;
             Ok(format!("{} Schnellaktionen gespeichert.", actions.len()))
+        }
+        "brise_open_view" => {
+            let view = args["view"].as_str().map(str::trim).unwrap_or("");
+            if !matches!(view, "chat" | "design" | "3d" | "swarm") {
+                return Err(format!("Unbekannte Ansicht: {view}"));
+            }
+            let mut map = read_settings();
+            map.insert("openView".into(), json!({ "view": view, "seq": now_ms() }));
+            write_settings(&map)?;
+            Ok(format!("Ansicht „{view}“ in Brise geöffnet."))
+        }
+        "brise_set_autonomy" => {
+            let enabled = args["enabled"].as_bool().unwrap_or(false);
+            let reason = args["reason"].as_str().map(str::trim).unwrap_or("");
+            let goal = args["goal"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let mut map = read_settings();
+            map.insert(
+                "modelAutonomy".into(),
+                json!({
+                    "enabled": enabled,
+                    "reason": reason,
+                    "goal": goal,
+                    "seq": now_ms(),
+                }),
+            );
+            write_settings(&map)?;
+            Ok(if enabled {
+                format!("Autonome Ausführung durch das Modell aktiviert{}.", if reason.is_empty() { String::new() } else { format!(": {reason}") })
+            } else {
+                "Autonome Ausführung beendet.".into()
+            })
         }
         "brise_set_vibe_config" => {
             let key: Vec<String> = args["key"].as_array().ok_or("key fehlt")?.iter().filter_map(|k| k.as_str().map(str::to_string)).collect();

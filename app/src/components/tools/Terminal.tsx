@@ -238,7 +238,7 @@ export function TerminalPanel({ cwd }: { cwd: string }) {
           <Plus className="h-3.5 w-3.5" />
         </IconButton>
         <div className="flex-1" />
-        <IconButton label={`Ausblenden (${shortcut("`")})`} size="sm" onClick={() => set({ terminalOpen: false })}>
+        <IconButton label={`Ausblenden (${shortcut("J")})`} size="sm" onClick={() => set({ terminalOpen: false })}>
           <X className="h-3.5 w-3.5" />
         </IconButton>
       </div>
