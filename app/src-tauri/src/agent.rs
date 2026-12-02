@@ -261,10 +261,13 @@ async fn start_agent(
         crate::mistral_proxy::extend_env(&mut env);
         crate::mistral_proxy::apply_region(&mut env, &crate::credentials::mistral_region());
     }
-    let (conn, events, child) = rpc::spawn_with_env(launch.program.as_os_str(), &launch.args, &env, trace.as_deref()).map_err(|e| e.to_string())?;
+    let (conn, events, mut child) = rpc::spawn_with_env(launch.program.as_os_str(), &launch.args, &env, trace.as_deref()).map_err(|e| e.to_string())?;
 
-    let init = conn
-        .request(
+    // Timeout für `initialize` und `auth_of`, damit ein hängender Agent-Prozess nicht
+    // dauerhaft `state.connecting` blockiert.
+    let init_res = tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        conn.request(
             "initialize",
             json!({
                 "protocolVersion": 1,
@@ -275,10 +278,23 @@ async fn start_agent(
                 },
                 "clientInfo": { "name": "brise", "title": "Brise", "version": env!("CARGO_PKG_VERSION") }
             }),
-        )
+        ),
+    )
+    .await;
+    let init = match init_res {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            let _ = child.kill().await;
+            return Err(format!("{} antwortet nicht: {e}", spec.title()));
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            return Err(format!("{} antwortet nicht innerhalb von 25 s (initialize)", spec.title()));
+        }
+    };
+    let auth = tokio::time::timeout(std::time::Duration::from_secs(10), auth_of(backend, &conn))
         .await
-        .map_err(|e| format!("{} antwortet nicht: {e}", spec.title()))?;
-    let auth = auth_of(backend, &conn).await;
+        .unwrap_or(Value::Null);
 
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let key = account.map_or_else(|| backend.to_string(), account_key);
@@ -387,11 +403,39 @@ async fn pump(
                     permissions.lock().unwrap_or_else(|e| e.into_inner()).insert(ui_key.clone(), (key.clone(), session, conn.clone(), id));
                     let _ = app.emit("acp:permission", json!({ "key": ui_key, "request": params, "backend": backend }));
                 }
-                "fs/read_text_file" => conn.respond(id, fs_read(&params)),
-                "fs/write_text_file" => conn.respond(id, fs_write(&params)),
+                "fs/read_text_file" => {
+                    let p = params.clone();
+                    let res = tokio::task::spawn_blocking(move || fs_read(&p))
+                        .await
+                        .unwrap_or_else(|e| Err(RpcError::internal(e.to_string())));
+                    conn.respond(id, res);
+                }
+                "fs/write_text_file" => {
+                    let p = params.clone();
+                    let res = tokio::task::spawn_blocking(move || fs_write(&p))
+                        .await
+                        .unwrap_or_else(|e| Err(RpcError::internal(e.to_string())));
+                    conn.respond(id, res);
+                }
                 _ => conn.respond(id, Err(RpcError::method_not_found(&method))),
             },
         }
+    }
+    // Offene Freigaben dieses beendeten Agenten sauber schließen.
+    let stale_keys: Vec<String> = {
+        let mut map = permissions.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = map
+            .iter()
+            .filter(|(_, (owner_key, _, c, _))| *owner_key == key && c.same(&conn))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &keys {
+            map.remove(k);
+        }
+        keys
+    };
+    for ui_key in stale_keys {
+        let _ = app.emit("acp:permission-closed", json!({ "key": ui_key, "optionId": null }));
     }
     match account {
         // Ein weiterer Account startet beim nächsten Bedarf neu; die Oberfläche bleibt verbunden.
@@ -718,7 +762,7 @@ pub async fn delete_session(app: AppHandle, state: State<'_, AgentState>, sessio
         }
     };
     let r = session_call(&app, &state, &session_id, method, json!({ "sessionId": session_id })).await?;
-    state.sessions.lock().unwrap().remove(&session_id);
+    state.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&session_id);
     crate::accounts::forget_session(&session_id);
     Ok(r)
 }
@@ -739,7 +783,7 @@ pub async fn cancel(app: AppHandle, state: State<'_, AgentState>, session_id: St
     let conn = session_connection(&app, &state, &session_id).await?;
     // Laut ACP muss der Client offene Freigaben selbst als abgebrochen beantworten.
     let open: Vec<(String, Connection, Value)> = {
-        let mut map = state.permissions.lock().unwrap();
+        let mut map = state.permissions.lock().unwrap_or_else(|e| e.into_inner());
         let keys: Vec<String> = map.iter().filter(|(_, (_, s, c, _))| c.same(&conn) && (s.is_empty() || *s == session_id)).map(|(k, _)| k.clone()).collect();
         keys.into_iter().filter_map(|k| map.remove(&k).map(|(_, _, c, id)| (k, c, id))).collect()
     };
@@ -774,7 +818,7 @@ pub async fn respond_permission(
     if key.starts_with("cu:") {
         return crate::computer::decide(&app, &key, option_id);
     }
-    let (_, _, conn, id) = state.permissions.lock().unwrap().remove(&key).ok_or("Diese Freigabe ist nicht mehr offen")?;
+    let (_, _, conn, id) = state.permissions.lock().unwrap_or_else(|e| e.into_inner()).remove(&key).ok_or("Diese Freigabe ist nicht mehr offen")?;
     let outcome = match &option_id {
         Some(option) => json!({ "outcome": "selected", "optionId": option }),
         None => json!({ "outcome": "cancelled" }),

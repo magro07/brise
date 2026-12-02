@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { shortcut } from "../../lib/platform";
 import { listen } from "@tauri-apps/api/event";
 import { Terminal as XTerm } from "@xterm/xterm";
@@ -162,7 +162,7 @@ interface Tab {
 let tabCounter = 0;
 
 /** Terminal-Bereich unter dem Chat (Strg+ö / Strg+`). */
-export function TerminalPanel({ cwd }: { cwd: string }) {
+export const TerminalPanel = memo(function TerminalPanel({ cwd }: { cwd: string }) {
   const open = useStore((s) => s.terminalOpen);
   const set = useStore((s) => s.set);
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -257,4 +257,4 @@ export function TerminalPanel({ cwd }: { cwd: string }) {
       </div>
     </div>
   );
-}
+});

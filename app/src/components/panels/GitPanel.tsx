@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -239,21 +239,44 @@ export function GitPanel({ cwd }: { cwd: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const cwdRef = useRef(cwd);
+  cwdRef.current = cwd;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const refresh = useCallback(async () => {
-    const st = await api.gitStatus(cwd);
-    setStatus(st);
-    if (!st.isRepo) return;
-    api.gitBranches(cwd).then(setBranches).catch(() => setBranches([]));
-    gitx.remotes(cwd).then(setRemotes).catch(() => setRemotes([]));
-    gitx
-      .diffStat(cwd)
-      .then((d) => setStats(Object.fromEntries(d.files.map((f) => [f.path, f]))))
-      .catch(() => setStats({}));
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    const targetCwd = cwd;
+    try {
+      const st = await api.gitStatus(targetCwd);
+      if (!mountedRef.current || cwdRef.current !== targetCwd) return;
+      setStatus(st);
+      if (!st.isRepo) return;
+      const [br, rm, ds] = await Promise.all([
+        api.gitBranches(targetCwd).catch(() => [] as string[]),
+        gitx.remotes(targetCwd).catch(() => [] as Remote[]),
+        gitx.diffStat(targetCwd).catch(() => ({ base: null, ahead: 0, files: [] as NumStat[] })),
+      ]);
+      if (!mountedRef.current || cwdRef.current !== targetCwd) return;
+      setBranches(br);
+      setRemotes(rm);
+      setStats(Object.fromEntries(ds.files.map((f) => [f.path, f])));
+    } finally {
+      inFlightRef.current = false;
+    }
   }, [cwd]);
 
   useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, running ? 3000 : 8000);
+    void refresh();
+    const t = setInterval(() => void refresh(), running ? 3000 : 8000);
     return () => clearInterval(t);
   }, [refresh, running]);
 

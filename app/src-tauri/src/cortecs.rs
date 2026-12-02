@@ -271,7 +271,7 @@ async fn fetch_ids(query: &str) -> CmdResult<Vec<Value>> {
 /// Öffentlicher Katalog (Preise in EUR), mit ZDR- und EU-Kennzeichen.
 /// Eine Stunde zwischengespeichert.
 pub async fn catalog() -> CmdResult<Vec<CortecsModel>> {
-    if let Some((at, list)) = CATALOG.lock().unwrap().as_ref() {
+    if let Some((at, list)) = CATALOG.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if at.elapsed() < Duration::from_secs(3600) {
             return Ok(list.clone());
         }
@@ -308,7 +308,7 @@ pub async fn catalog() -> CmdResult<Vec<CortecsModel>> {
         .collect();
     list.sort_by(|a, b| a.id.cmp(&b.id));
     list.dedup_by(|a, b| a.id == b.id);
-    *CATALOG.lock().unwrap() = Some((Instant::now(), list.clone()));
+    *CATALOG.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), list.clone()));
     Ok(list)
 }
 

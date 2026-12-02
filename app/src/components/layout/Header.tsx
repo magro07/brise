@@ -3,7 +3,7 @@ import { ChevronRight, FolderTree, GitBranch, GitCompareArrows, Globe, ListCheck
 import { api, type GitStatus } from "../../lib/acp";
 import { useConnections } from "../../lib/connections";
 import { shortcut } from "../../lib/platform";
-import { basename, useStore, type Session } from "../../lib/store";
+import { basename, useStore } from "../../lib/store";
 import { IconButton, Menu, MenuContent, MenuItem, MenuTrigger, clsx } from "../ui";
 import { changedFiles } from "../panels/SidePanel";
 import { askText, confirmAction } from "../../lib/dialogs";
@@ -12,24 +12,42 @@ import { WindowMenu } from "./WindowMenu";
 import { useCollab } from "../../lib/collab";
 import { CollabBadge } from "../collab/CollabBadge";
 
-export const Header = memo(function Header({ session }: { session?: Session }) {
+export const Header = memo(function Header() {
   const project = useStore((s) => s.activeProject);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const terminalOpen = useStore((s) => s.terminalOpen);
   const panel = useStore((s) => s.panel);
+  // Nur primitive Metadaten der aktiven Session abonnieren – kein Re-Render bei Text-Streaming.
+  const sessionId = useStore((s) => (s.activeSessionId && s.sessions[s.activeSessionId] ? s.activeSessionId : undefined));
+  const sessionCwd = useStore((s) => (s.activeSessionId ? s.sessions[s.activeSessionId]?.cwd : undefined));
+  const sessionTitle = useStore((s) => (s.activeSessionId ? s.sessions[s.activeSessionId]?.title : undefined));
+  const sessionRunning = useStore((s) => !!(s.activeSessionId && s.sessions[s.activeSessionId]?.running));
+  const sessionReadOnly = useStore((s) => !!(s.activeSessionId && s.sessions[s.activeSessionId]?.readOnly));
+  const sessionGuest = useStore((s) => (s.activeSessionId ? s.sessions[s.activeSessionId]?.guest : undefined));
+  const sessionBackend = useStore((s) => (s.activeSessionId ? s.sessions[s.activeSessionId]?.backend : undefined));
+  const diffSig = useStore((s) => {
+    const sess = s.activeSessionId ? s.sessions[s.activeSessionId] : undefined;
+    if (!sess) return 0;
+    let n = 0;
+    for (const item of sess.items) {
+      if (item.type === "tool") n += item.diffs.length;
+    }
+    return n;
+  });
+
   const { set, togglePanel, deleteSession, newDraft, setView, renameSession } = useStore.getState();
-  const cwd = session?.cwd ?? project;
+  const cwd = sessionCwd ?? project;
+  const sessionSnap = sessionId ? useStore.getState().sessions[sessionId] : undefined;
 
   // Diff-Statistik nur neu berechnen, wenn sich die Anzahl der Tool-Diffs ändert – nicht bei jedem Text-Token.
-  const diffSig = session?.items.reduce((n, i) => (i.type === "tool" ? n + i.diffs.length : n), 0) ?? 0;
   const { files, added, removed } = useMemo(() => {
-    const list = changedFiles(session);
+    const list = changedFiles(sessionId ? useStore.getState().sessions[sessionId] : undefined);
     return {
       files: list,
       added: list.reduce((n, f) => n + f.added, 0),
       removed: list.reduce((n, f) => n + f.removed, 0),
     };
-  }, [session?.id, diffSig]);
+  }, [sessionId, diffSig]);
 
   const sshCount = useConnections((s) => s.ssh.length);
   const activeTunnels = useConnections((s) => s.tunnels.filter((t) => t.running).length);
@@ -43,12 +61,12 @@ export const Header = memo(function Header({ session }: { session?: Session }) {
     let alive = true;
     const poll = () => api.gitStatus(cwd).then((s) => alive && setGit(s)).catch(() => {});
     void poll();
-    const t = window.setInterval(poll, session?.running ? 4000 : 12000);
+    const t = window.setInterval(poll, sessionRunning ? 4000 : 12000);
     return () => {
       alive = false;
       window.clearInterval(t);
     };
-  }, [cwd, session?.running]);
+  }, [cwd, sessionRunning]);
 
   return (
     <header data-brise="header" className="relative flex h-11 shrink-0 items-center gap-2 border-b border-line px-3" data-tauri-drag-region>
@@ -86,23 +104,23 @@ export const Header = memo(function Header({ session }: { session?: Session }) {
         {project && <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted/70" />}
         <button
           className="min-w-0 truncate rounded-md px-1 py-0.5 text-left font-medium hover:bg-hover"
-          title={session ? "Klicken zum Umbenennen" : undefined}
+          title={sessionId ? "Klicken zum Umbenennen" : undefined}
           onClick={async () => {
-            if (!session || session.readOnly) return;
-            const next = await askText("Session umbenennen", session.title ?? "");
-            if (next?.trim()) void renameSession(session.id, next.trim());
+            if (!sessionId || sessionReadOnly) return;
+            const next = await askText("Session umbenennen", sessionTitle ?? "");
+            if (next?.trim()) void renameSession(sessionId, next.trim());
           }}
         >
-          {session ? (session.title ?? "Neue Session") : "Neue Session"}
+          {sessionId ? (sessionTitle ?? "Neue Session") : "Neue Session"}
         </button>
-        {session?.readOnly && !session.guest && <span className="rounded bg-hover px-1.5 text-[0.75em] text-muted">Subagent</span>}
-        {session?.guest && <CollabBadge session={session} />}
-        {!session?.readOnly && !session?.guest && (session?.backend ?? "vibe") === "vibe" && <AccountBadge sessionId={session?.id} />}
+        {sessionReadOnly && !sessionGuest && <span className="rounded bg-hover px-1.5 text-[0.75em] text-muted">Subagent</span>}
+        {sessionGuest && <CollabBadge session={sessionSnap} />}
+        {!sessionReadOnly && !sessionGuest && (sessionBackend ?? "vibe") === "vibe" && <AccountBadge sessionId={sessionId} />}
       </div>
 
       {/* Aufgeräumte Codex-Aktionsleiste rechts */}
       <div className="flex shrink-0 items-center gap-1">
-        {!session?.guest && <CollabBadge session={session} />}
+        {!sessionGuest && <CollabBadge session={sessionSnap} />}
         {files.length > 0 && (
           <button
             onClick={() => togglePanel("changes")}
@@ -147,7 +165,7 @@ export const Header = memo(function Header({ session }: { session?: Session }) {
           <WindowMenu />
         </div>
 
-        {session && !session.readOnly && (
+        {sessionId && !sessionReadOnly && (
           <Menu>
             <MenuTrigger asChild>
               <button className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg" aria-label="Sessionmenü">
@@ -155,13 +173,13 @@ export const Header = memo(function Header({ session }: { session?: Session }) {
               </button>
             </MenuTrigger>
             <MenuContent align="end">
-              <MenuItem icon={<Share2 />} onSelect={() => useCollab.setState({ shareFor: session.id })}>
+              <MenuItem icon={<Share2 />} onSelect={() => useCollab.setState({ shareFor: sessionId })}>
                 Session teilen …
               </MenuItem>
               <MenuItem
                 icon={<Trash2 />}
                 danger
-                onSelect={async () => (await confirmAction("Diese Session endgültig löschen?", true)) && deleteSession(session.id)}
+                onSelect={async () => (await confirmAction("Diese Session endgültig löschen?", true)) && deleteSession(sessionId)}
               >
                 Session löschen
               </MenuItem>

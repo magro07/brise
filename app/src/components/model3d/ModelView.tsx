@@ -60,24 +60,19 @@ export function ModelView() {
     if (phase === "ready" && id && ready) useModel.getState().open(id);
   }, [phase === "ready", ready]);
 
-  const activeSession = useActiveModelSession();
+  const activeSessionId = useModel((s) => s.models.find((m) => m.id === s.activeId)?.sessionId);
   if (!ready) return <div className="flex flex-1 items-center justify-center text-muted">Lade Modelle …</div>;
   return (
     <div data-brise="model3d" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ModelTabs />
       <div className="flex min-h-0 min-w-0 flex-1">
         {activeId ? <Workbench key={activeId} /> : <ModelHome />}
-        <SidePanel session={activeSession} />
+        <SidePanel sessionId={activeSessionId} />
       </div>
       <WorkTerminal />
       <HandoffDialog3D />
     </div>
   );
-}
-
-function useActiveModelSession() {
-  const sid = useModel((s) => s.models.find((m) => m.id === s.activeId)?.sessionId);
-  return useStore((s) => (sid ? s.sessions[sid] : undefined));
 }
 
 function ModelTabs() {

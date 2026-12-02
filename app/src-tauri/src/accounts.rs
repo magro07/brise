@@ -83,7 +83,7 @@ fn save(store: &Store) -> CmdResult<()> {
 
 /// Liest, ändert und schreibt `accounts.json` unter einer Sperre.
 fn update<T>(f: impl FnOnce(&mut Store) -> CmdResult<T>) -> CmdResult<T> {
-    let _guard = LOCK.lock().unwrap();
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut store = load();
     let out = f(&mut store)?;
     save(&store)?;

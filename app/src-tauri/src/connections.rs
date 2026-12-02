@@ -411,7 +411,7 @@ pub async fn ssh_test(id: String) -> CmdResult<ProbeInfo> {
 
     let started = Instant::now();
     let mut cmd = Command::new(ssh_binary());
-    cmd.args(&args);
+    cmd.args(&args).kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     let out = tokio::time::timeout(Duration::from_secs(14), cmd.output())
@@ -528,8 +528,17 @@ pub async fn ssh_tunnel_start(connection_id: String, tunnel_id: String) -> CmdRe
         });
     }
 
+    // Stderr-Pipe nach erfolgreicher Einrichtung im Hintergrund leeren, damit >64 KB SSH-Warnungen
+    // den Tunnel nie am Pipe-Puffer blockieren.
+    if let Some(mut stderr) = child.stderr.take() {
+        tokio::spawn(async move {
+            let mut sink = [0u8; 4096];
+            while matches!(tokio::io::AsyncReadExt::read(&mut stderr, &mut sink).await, Ok(n) if n > 0) {}
+        });
+    }
+
     let started_at = now_ms();
-    tunnels_map().lock().unwrap_or_else(|e| e.into_inner()).insert(
+    let displaced = tunnels_map().lock().unwrap_or_else(|e| e.into_inner()).insert(
         key,
         ActiveTunnel {
             child,
@@ -540,6 +549,9 @@ pub async fn ssh_tunnel_start(connection_id: String, tunnel_id: String) -> CmdRe
             started_at,
         },
     );
+    if let Some(old) = displaced {
+        reap_child(old.child);
+    }
     Ok(TunnelStatus {
         connection_id: conn.id,
         tunnel_id: tunnel.id,
@@ -613,7 +625,7 @@ pub async fn ssh_exec(id: String, command: String, cwd: Option<String>, timeout_
     let limit = Duration::from_secs(timeout_secs.unwrap_or(120).clamp(5, 600));
     let started = Instant::now();
     let mut cmd = Command::new(ssh_binary());
-    cmd.args(&args);
+    cmd.args(&args).kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     let out = tokio::time::timeout(limit, cmd.output())
@@ -731,7 +743,7 @@ async fn probe_openai_models(client: &reqwest::Client, base_url: &str, is_ollama
 #[tauri::command]
 pub async fn local_scan_services() -> Vec<DiscoveredService> {
     let existing_urls: Vec<String> = crate::providers::all().into_iter().map(|p| p.base_url.trim_end_matches('/').to_lowercase()).collect();
-    let client = reqwest::Client::builder().connect_timeout(Duration::from_millis(350)).build().unwrap_or_default();
+    let client = reqwest::Client::builder().connect_timeout(Duration::from_millis(350)).no_proxy().build().unwrap_or_default();
 
     let mut handles = Vec::new();
     for spec in KNOWN_LOCAL {
@@ -845,7 +857,7 @@ pub async fn local_probe_endpoint(address: String) -> CmdResult<DiscoveredServic
     } else {
         format!("{normalized}/v1")
     };
-    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).build().unwrap_or_default();
+    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).no_proxy().build().unwrap_or_default();
     let started = Instant::now();
     let (ok, models) = probe_openai_models(&client, &base_url, base_url.contains(":11434")).await;
     let latency_ms = started.elapsed().as_millis() as u64;

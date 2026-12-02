@@ -41,17 +41,10 @@ pub fn start_proxy() {
     }
     tauri::async_runtime::spawn(async move {
         let Ok(listener) = TcpListener::from_std(std_listener) else { return };
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::limited(6))
-            .timeout(Duration::from_secs(20))
-            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Brise/0.6 Chrome/130.0.0.0 Safari/537.36")
-            .build()
-            .unwrap_or_default();
         while let Ok((stream, _)) = listener.accept().await {
-            let client = client.clone();
             let token = token.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = handle_proxy(stream, &client, &token).await;
+                let _ = handle_proxy(stream, &token).await;
             });
         }
     });
@@ -131,17 +124,20 @@ async fn write_response(stream: &mut TcpStream, status: &str, content_type: &str
     let _ = stream.write_all(body).await;
 }
 
-async fn handle_proxy(mut stream: TcpStream, client: &reqwest::Client, token: &str) -> Result<(), ()> {
+async fn handle_proxy(mut stream: TcpStream, token: &str) -> Result<(), ()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
     if tokio::time::timeout(Duration::from_secs(3), reader.read_line(&mut request_line)).await.is_err() {
         return Err(());
     }
-    // Restliche Request-Header verwerfen.
-    loop {
+    // Restliche Request-Header mit Timeout verwerfen (max. 64 Header-Zeilen).
+    for _ in 0..64 {
         let mut h = String::new();
-        if reader.read_line(&mut h).await.unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
-            break;
+        match tokio::time::timeout(Duration::from_secs(3), reader.read_line(&mut h)).await {
+            Ok(Ok(0)) | Err(_) => break,
+            Ok(Ok(_)) if h == "\r\n" || h == "\n" => break,
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => break,
         }
     }
     let path = request_line.split_whitespace().nth(1).unwrap_or("");
@@ -166,8 +162,7 @@ async fn handle_proxy(mut stream: TcpStream, client: &reqwest::Client, token: &s
             return Ok(());
         }
     };
-    let _ = client;
-    let resp = match req_client
+    let mut resp = match req_client
         .get(&target)
         .header(
             reqwest::header::USER_AGENT,
@@ -188,7 +183,8 @@ async fn handle_proxy(mut stream: TcpStream, client: &reqwest::Client, token: &s
     };
     let status = resp.status();
     let status_line = format!("{} {}", status.as_u16(), status.canonical_reason().unwrap_or("OK"));
-    if resp.content_length().is_some_and(|len| len > 15 * 1024 * 1024) {
+    const MAX_PROXY_BYTES: usize = 15 * 1024 * 1024;
+    if resp.content_length().is_some_and(|len| len as usize > MAX_PROXY_BYTES) {
         write_response(&mut stream, "413 Payload Too Large", "text/plain; charset=utf-8", b"Antwort zu gross (> 15 MB) fuer den Einbettungs-Proxy.").await;
         return Ok(());
     }
@@ -199,7 +195,15 @@ async fn handle_proxy(mut stream: TcpStream, client: &reqwest::Client, token: &s
         .and_then(|v| v.to_str().ok())
         .unwrap_or("text/html; charset=utf-8")
         .replace(['\r', '\n'], "");
-    let bytes = resp.bytes().await.unwrap_or_default();
+    // Auch bei Chunked-Antworten ohne Content-Length strikt bei 15 MB begrenzen.
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_BYTES {
+            write_response(&mut stream, "413 Payload Too Large", "text/plain; charset=utf-8", b"Antwort zu gross (> 15 MB) fuer den Einbettungs-Proxy.").await;
+            return Ok(());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     if content_type.to_ascii_lowercase().contains("text/html") {
         let html = String::from_utf8_lossy(&bytes);
         let rewritten = inject_base(&html, &final_url);
@@ -317,7 +321,7 @@ fn strip_html_text(html: &str) -> String {
 /// Findet laufende lokale Webserver und weitergeleitete SSH-Tunnel-Ports.
 #[tauri::command]
 pub async fn browser_scan_ports() -> Vec<LocalPort> {
-    let client = reqwest::Client::builder().connect_timeout(Duration::from_millis(250)).timeout(Duration::from_millis(600)).build().unwrap_or_default();
+    let client = reqwest::Client::builder().connect_timeout(Duration::from_millis(250)).timeout(Duration::from_millis(600)).no_proxy().build().unwrap_or_default();
     let mut targets: Vec<(u16, String, String)> = DEV_PORTS.iter().map(|(p, l)| (*p, (*l).to_string(), "local".to_string())).collect();
     for (_conn_id, label, port, _kind) in crate::connections::active_tunnel_ports() {
         if let Some(existing) = targets.iter_mut().find(|(p, _, _)| *p == port) {

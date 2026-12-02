@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AtSign, Bot, DatabaseZap, FolderTree, Gauge, GitBranch, Globe, GitCompareArrows, History, ListChecks, Minimize2, RefreshCw, Search, X } from "lucide-react";
 import { GitPanel } from "./GitPanel";
 import { FilesPanel } from "./FilesPanel";
@@ -6,7 +6,7 @@ import { BrowserPanel } from "./BrowserPanel";
 import { TodoVisual } from "./TodoVisual";
 import { api, type IndexStatus, type SearchHit } from "../../lib/acp";
 import { relativeTime } from "../../lib/format";
-import { useStore, type PanelTab, type Session, type ToolItem } from "../../lib/store";
+import { useActiveSession, useStore, type PanelTab, type Session, type ToolItem } from "../../lib/store";
 import { tokens } from "../../lib/format";
 import { Button, IconButton, Ring, Spinner, clsx } from "../ui";
 import { Diff, diffStats } from "../chat/Diff";
@@ -44,12 +44,24 @@ export function subagents(session?: Session): ToolItem[] {
   return (session?.items ?? []).filter((i): i is ToolItem => i.type === "tool" && isSubagent(i));
 }
 
-export function SidePanel({ session }: { session?: Session }) {
+export const SidePanel = memo(function SidePanel({ sessionId }: { sessionId?: string } = {}) {
   const panel = useStore((s) => s.panel);
+  if (!panel) return null;
+  return <SidePanelOpen panel={panel} sessionId={sessionId} />;
+});
+
+function SidePanelOpen({ panel, sessionId }: { panel: PanelTab; sessionId?: string }) {
   const set = useStore((s) => s.set);
   const project = useStore((s) => s.activeProject);
+  // Nur den aktuellen Ordner abonnieren – bei Git/Dateien/Browser/Suche kein Re-Render während Text-Streaming!
+  const activeCwd = useStore((s) => {
+    const id = sessionId ?? s.activeSessionId;
+    return (id ? s.sessions[id]?.cwd : undefined) ?? s.activeProject;
+  });
   const [customWidth, setCustomWidth] = useState<number | null>(null);
-  if (!panel) return null;
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
   const wide = panel === "files" || panel === "preview";
   const tools = panel === "git" || panel === "files" || panel === "preview" || panel === "tasks";
   const defaultWidth = wide ? Math.min(820, Math.round(window.innerWidth * 0.56)) : Math.min(430, Math.round(window.innerWidth * 0.36));
@@ -57,6 +69,7 @@ export function SidePanel({ session }: { session?: Session }) {
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const startX = e.clientX;
     const startW = width;
     const move = (ev: MouseEvent) => {
@@ -66,9 +79,13 @@ export function SidePanel({ session }: { session?: Session }) {
     const up = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
+      window.removeEventListener("blur", up);
+      resizeCleanupRef.current = null;
     };
+    resizeCleanupRef.current = up;
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
+    window.addEventListener("blur", up);
   };
 
   return (
@@ -104,27 +121,33 @@ export function SidePanel({ session }: { session?: Session }) {
       </div>
       <div className={clsx("min-h-0 flex-1", tools ? "overflow-hidden" : "overflow-y-auto p-4")}>
         {panel === "preview" ? (
-          <BrowserPanel cwd={session?.cwd ?? project ?? ""} />
-        ) : panel === "tasks" && (session || project) ? (
-          <TodoVisual session={session} cwd={session?.cwd ?? project ?? ""} />
+          <BrowserPanel cwd={activeCwd ?? ""} />
         ) : panel === "git" && project ? (
-          <GitPanel cwd={session?.cwd ?? project} />
+          <GitPanel cwd={activeCwd ?? project} />
         ) : panel === "files" && project ? (
-          <FilesPanel cwd={session?.cwd ?? project} />
+          <FilesPanel cwd={activeCwd ?? project} />
         ) : panel === "search" && project ? (
-          <SemanticSearch cwd={session?.cwd ?? project} />
-        ) : !session ? (
-          <Empty text="Starte oder öffne eine Session, um hier Details zu sehen." />
-        ) : panel === "changes" ? (
-          <Changes session={session} />
-        ) : panel === "context" ? (
-          <Context session={session} />
+          <SemanticSearch cwd={activeCwd ?? project} />
         ) : (
-          <Agents session={session} />
+          <SessionTabBody panel={panel} project={project} sessionId={sessionId} />
         )}
       </div>
     </aside>
   );
+}
+
+/** Nur die Tabs, die wirklich Live-Daten der aktiven Session anzeigen, abonnieren die Session. */
+function SessionTabBody({ panel, project, sessionId }: { panel: PanelTab; project: string | null; sessionId?: string }) {
+  const fallback = useActiveSession();
+  const specific = useStore((s) => (sessionId ? s.sessions[sessionId] : undefined));
+  const session = sessionId ? specific : fallback;
+  if (panel === "tasks" && (session || project)) {
+    return <TodoVisual session={session} cwd={session?.cwd ?? project ?? ""} />;
+  }
+  if (!session) return <Empty text="Starte oder öffne eine Session, um hier Details zu sehen." />;
+  if (panel === "changes") return <Changes session={session} />;
+  if (panel === "context") return <Context session={session} />;
+  return <Agents session={session} />;
 }
 
 function Empty({ text }: { text: string }) {
@@ -132,7 +155,9 @@ function Empty({ text }: { text: string }) {
 }
 
 function Changes({ session }: { session: Session }) {
-  const files = useMemo(() => changedFiles(session), [session.items]);
+  // Nur neu berechnen, wenn sich die Tool-Diffs ändern – nicht bei jedem Text-Token.
+  const diffSig = session.items.reduce((n, i) => (i.type === "tool" ? n + i.diffs.length : n), 0);
+  const files = useMemo(() => changedFiles(session), [session.id, diffSig]);
   if (!files.length) return <Empty text="In dieser Session wurden noch keine Dateien geändert." />;
   const added = files.reduce((n, f) => n + f.added, 0);
   const removed = files.reduce((n, f) => n + f.removed, 0);
@@ -176,11 +201,24 @@ function useContextParts(session: Session) {
   const [skills, setSkills] = useState(0);
   const [agentsMd, setAgentsMd] = useState(0);
   useEffect(() => {
-    api.listSkills(session.cwd).then((l) => setSkills(l.reduce((n, sk) => n + est(sk.name + sk.description) + 12, 0)));
-    Promise.all(["AGENTS.md", "CLAUDE.md", ".vibe/AGENTS.md"].map((f) => api.readFile(session.cwd, f).catch(() => ""))).then((t) =>
-      setAgentsMd(t.reduce((n, x) => n + est(x), 0)),
+    let cancelled = false;
+    api
+      .listSkills(session.cwd)
+      .then((l) => !cancelled && setSkills(l.reduce((n, sk) => n + est(sk.name + sk.description) + 12, 0)))
+      .catch(() => {});
+    Promise.all(["AGENTS.md", "CLAUDE.md", ".vibe/AGENTS.md"].map((f) => api.readFile(session.cwd, f).catch(() => ""))).then(
+      (t) => !cancelled && setAgentsMd(t.reduce((n, x) => n + est(x), 0)),
     );
+    return () => {
+      cancelled = true;
+    };
   }, [session.cwd]);
+
+  // Während des Streamings höchstens je ~1000 Zeichen oder bei neuem Item neu berechnen statt 20x/s JSON.stringify.
+  const last = session.items[session.items.length - 1];
+  const streamingBucket = session.running
+    ? `${session.items.length}:${last && "text" in last ? Math.floor(last.text.length / 1000) : 0}`
+    : session.items;
 
   return useMemo(() => {
     let user = 0;
@@ -238,7 +276,8 @@ function useContextParts(session: Session) {
       { key: "agents", label: "Subagents", hint: "Aufträge und Ergebnisse der Subagents", value: scaled(agents), color: "#56b366" },
     ];
     return { parts: parts.filter((p) => p.value > 0), biggest: biggest.slice(0, 6), compacted: scale < 1 };
-  }, [session.items, session.usage.used, skills, agentsMd]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id, streamingBucket, session.usage.used, skills, agentsMd]);
 }
 
 function Context({ session }: { session: Session }) {
@@ -387,8 +426,15 @@ function SemanticSearch({ cwd }: { cwd: string }) {
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     setHits(null);
-    api.indexStatus(cwd).then(setStatus).catch(() => setStatus(null));
+    api
+      .indexStatus(cwd)
+      .then((s) => !cancelled && setStatus(s))
+      .catch(() => !cancelled && setStatus(null));
+    return () => {
+      cancelled = true;
+    };
   }, [cwd]);
 
   const build = async () => {

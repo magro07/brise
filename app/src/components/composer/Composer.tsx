@@ -181,7 +181,11 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
   };
 
   useEffect(() => {
-    loadFiles(project).then(setFiles);
+    let cancelled = false;
+    loadFiles(project).then((list) => !cancelled && setFiles(list));
+    return () => {
+      cancelled = true;
+    };
   }, [project, loadFiles]);
 
   useEffect(() => {
@@ -215,11 +219,13 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
     reader.readAsDataURL(file);
   };
 
-  // Dateien per Drag & Drop anhängen.
+  // Dateien per Drag & Drop anhängen (sauber aufräumen, falls vor Promise-Auflösung unmounted).
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     getCurrentWebview()
       .onDragDropEvent((e) => {
+        if (disposed) return;
         if ((e.payload.type === "enter" || e.payload.type === "over") && focusedRef.current) setDragging(true);
         else if (e.payload.type === "leave") setDragging(false);
         else if (e.payload.type === "drop") {
@@ -227,8 +233,14 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
           if (focusedRef.current) addPaths(e.payload.paths);
         }
       })
-      .then((fn) => (unlisten = fn));
-    return () => unlisten?.();
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 
   const addPaths = (paths: string[]) =>
@@ -306,7 +318,11 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
     }
   };
 
+  const submittingRef = useRef(false);
+
   const dispatch = async (t: string, list: Attachment[], opts?: { zdr?: boolean }) => {
+    // Session-ID sofort festhalten, damit ein Tab-Wechsel während async Lookups nicht die falsche Session trifft.
+    const targetSessionId = session?.id;
     const picked = refs;
     setText("");
     setAttachments([]);
@@ -322,7 +338,7 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
     const video = youtube ? await invoke<string>("youtube_context", { url: youtube }).catch(() => "") : "";
     // Wer Floorballheroes nur erwähnt, soll die Regeln genauso bekommen wie mit @.
     const site = pack?.unlocked && !picked.some((r) => r.kind === "pack") && /floorball[\s-]*heroes/i.test(`${t} ${project}`) ? packContext(pack.skill ?? "") : undefined;
-    const orchOn = useWorkmodels.getState().isActive(session?.id);
+    const orchOn = useWorkmodels.getState().isActive(targetSessionId);
     const orchBrief = orchOn ? buildOrchestratorBrief() : undefined;
     const prefix = [resolved?.context, site, video, orchBrief].filter(Boolean).join("\n\n") || undefined;
     const swarmGoal = /^\/swarm(?:\s+([\s\S]*))?$/.exec(t);
@@ -334,7 +350,7 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
     if (planCmd && !onSend) {
       const planMode = modes.find((m) => m.id === "plan")?.id;
       if (planMode) {
-        void setOption("mode", planMode, session?.id).catch(() => {});
+        void setOption("mode", planMode, targetSessionId).catch(() => {});
       }
       const rest = planCmd[1]?.trim();
       if (!rest) {
@@ -346,7 +362,7 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
       ]
         .filter(Boolean)
         .join("\n\n");
-      void send(rest, all, { ...opts, prefix: planPrefix });
+      void send(rest, all, { ...opts, prefix: planPrefix, sessionId: targetSessionId });
       return;
     }
     const ultraCmd = /^\/ultra(?:\s+([\s\S]*))?$/.exec(t);
@@ -372,7 +388,7 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
     } else if (onSend) {
       onSend(t, all, { ...opts, prefix });
     } else {
-      void send(t, all, { ...opts, prefix });
+      void send(t, all, { ...opts, prefix, sessionId: targetSessionId });
     }
   };
 
@@ -408,30 +424,35 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
    */
   const submit = async (skipSecrets = false) => {
     const t = text.trim();
-    if (!t || running || disabled || checking) return;
-    if (!skipSecrets && !t.startsWith("/")) {
-      const found = await secretsApi.scan(t).catch(() => [] as SecretFound[]);
-      if (found.length) {
-        setSecretPanel({ found, text: t, attachments });
-        return;
+    if (!t || running || disabled || checking || submittingRef.current) return;
+    submittingRef.current = true;
+    try {
+      if (!skipSecrets && !t.startsWith("/")) {
+        const found = await secretsApi.scan(t).catch(() => [] as SecretFound[]);
+        if (found.length) {
+          setSecretPanel({ found, text: t, attachments });
+          return;
+        }
       }
-    }
-    setSecretPanel(null);
-    const st = useStore.getState();
-    const model = String(session?.config.find((o) => o.id === "model")?.currentValue ?? st.draft.model ?? "");
-    const safe = zdrActive || (!st.prefs.autoModel && st.cortecs.models.includes(model));
-    if (st.prefs.sensitivityCheck && !safe && !t.startsWith("/")) {
-      setChecking(true);
-      const files = attachments.filter((a) => a.kind === "file").map((a) => a.path);
-      const remote = !!st.prefs.taskModels.sensitivity || st.cortecs.key;
-      const verdict = await cortecs.checkSensitivity(t, files, project, remote, st.prefs.taskModels.sensitivity || null).catch(() => null);
-      setChecking(false);
-      if (verdict?.flagged) {
-        setFlagged({ verdict, text: t, attachments });
-        return;
+      setSecretPanel(null);
+      const st = useStore.getState();
+      const model = String(session?.config.find((o) => o.id === "model")?.currentValue ?? st.draft.model ?? "");
+      const safe = zdrActive || (!st.prefs.autoModel && st.cortecs.models.includes(model));
+      if (st.prefs.sensitivityCheck && !safe && !t.startsWith("/")) {
+        setChecking(true);
+        const files = attachments.filter((a) => a.kind === "file").map((a) => a.path);
+        const remote = !!st.prefs.taskModels.sensitivity || st.cortecs.key;
+        const verdict = await cortecs.checkSensitivity(t, files, project, remote, st.prefs.taskModels.sensitivity || null).catch(() => null);
+        setChecking(false);
+        if (verdict?.flagged) {
+          setFlagged({ verdict, text: t, attachments });
+          return;
+        }
       }
+      void dispatch(t, attachments);
+    } finally {
+      submittingRef.current = false;
     }
-    dispatch(t, attachments);
   };
 
   const attach = async () => {

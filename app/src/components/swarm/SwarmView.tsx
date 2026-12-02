@@ -38,7 +38,19 @@ export function SwarmView() {
   const { createSwarm, selectSwarm, deleteSwarm, toggleMonitor, addWorker, spawnPreset, postToBoard, stopWorker, removeWorker } = useSwarm.getState();
   const project = useStore((s) => s.activeProject);
   const setView = useStore((s) => s.setView);
-  const sessions = useStore((s) => s.sessions);
+  // Nur Status-Signatur der Swarm-Worker abonnieren statt des gesamten `s.sessions`-Objekts.
+  const workerStatusKey = useStore((s) => {
+    let key = "";
+    for (const sw of swarms) {
+      for (const w of sw.workers) {
+        if (!w.sessionId) continue;
+        const live = s.sessions[w.sessionId];
+        if (live) key += `${w.sessionId}:${live.running ? 1 : 0}:${live.pending.length}|`;
+      }
+    }
+    return key;
+  });
+  void workerStatusKey;
   const ssh = useConnections((s) => s.ssh);
 
   const [creating, setCreating] = useState(false);
@@ -69,7 +81,7 @@ export function SwarmView() {
 
   const liveWorkerState = (w: SwarmWorker): WorkerState => {
     if (!w.sessionId) return w.state;
-    const live = sessions[w.sessionId];
+    const live = useStore.getState().sessions[w.sessionId];
     if (!live) return w.state;
     if (live.running) return live.pending.length ? "waiting" : "working";
     return w.state === "working" ? "done" : w.state;

@@ -10,8 +10,10 @@
 //! - Bietet datenschutzfreundliche Websuche über selbstgehostete/lokale SearXNG-Instanzen
 //!   (JSON-API mit automatischem HTML-Fallback).
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
@@ -161,11 +163,23 @@ fn save_config(config: &NetworkConfig) -> CmdResult<()> {
     let path = store_path();
     let tmp = path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, json).map_err(|e| format!("Netzwerkkonfiguration konnte nicht geschrieben werden: {e}"))?;
+    // Datei unter Unix von Anfang an mit 0o600 anlegen, bevor das Proxy-Passwort geschrieben wird.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("Netzwerkkonfiguration konnte nicht geschrieben werden: {e}"))?;
+        f.write_all(&json).map_err(|e| format!("Netzwerkkonfiguration konnte nicht geschrieben werden: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, json).map_err(|e| format!("Netzwerkkonfiguration konnte nicht geschrieben werden: {e}"))?;
     }
     std::fs::rename(&tmp, &path).map_err(|e| format!("Netzwerkkonfiguration konnte nicht gespeichert werden: {e}"))
 }
@@ -320,14 +334,19 @@ pub fn proxy_env_vars_for(cfg: &NetworkConfig) -> Vec<(String, String)> {
         return Vec::new();
     }
     let url = proxy_url_with_auth(&cfg.proxy_url, &cfg.proxy_username, &cfg.proxy_password);
+    // Groß- und Kleinschreibung setzen, da Unix-CLI-Werkzeuge oft lowercase bevorzugen.
     let mut vars = vec![
         ("HTTP_PROXY".to_string(), url.clone()),
         ("HTTPS_PROXY".to_string(), url.clone()),
-        ("ALL_PROXY".to_string(), url),
+        ("ALL_PROXY".to_string(), url.clone()),
+        ("http_proxy".to_string(), url.clone()),
+        ("https_proxy".to_string(), url.clone()),
+        ("all_proxy".to_string(), url),
     ];
     let no_proxy = build_no_proxy_list(cfg);
     if !no_proxy.is_empty() {
-        vars.push(("NO_PROXY".to_string(), no_proxy));
+        vars.push(("NO_PROXY".to_string(), no_proxy.clone()));
+        vars.push(("no_proxy".to_string(), no_proxy));
     }
     vars
 }
@@ -588,7 +607,25 @@ fn build_http_client_with(
         .map_err(|e| format!("HTTP-Client konnte nicht erstellt werden: {e}"))
 }
 
-/// Erstellt einen `reqwest::Client` mit aktivem VPN-Kill-Switch und Proxy-Konfiguration.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ClientCacheKey {
+    proxy_enabled: bool,
+    proxy_url: String,
+    proxy_username: String,
+    proxy_password: String,
+    bypass_local: bool,
+    no_proxy: String,
+    timeout_secs: u64,
+    is_local_target: bool,
+}
+
+static CLIENT_CACHE: OnceLock<Mutex<HashMap<ClientCacheKey, reqwest::Client>>> = OnceLock::new();
+
+fn client_cache() -> &'static Mutex<HashMap<ClientCacheKey, reqwest::Client>> {
+    CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Erstellt (oder liefert einen gepoolten) `reqwest::Client` mit aktivem VPN-Kill-Switch und Proxy-Konfiguration.
 pub fn build_http_client(timeout_secs: u64, is_local_target: bool) -> Result<reqwest::Client, String> {
     let cfg = load_config();
     let vpn_active = if cfg.vpn_kill_switch && !is_local_target {
@@ -596,7 +633,29 @@ pub fn build_http_client(timeout_secs: u64, is_local_target: bool) -> Result<req
     } else {
         false
     };
-    build_http_client_with(&cfg, vpn_active, timeout_secs, is_local_target)
+    if cfg.vpn_kill_switch && !is_local_target && !vpn_active {
+        return Err(VPN_KILL_SWITCH_ERROR.to_string());
+    }
+    let key = ClientCacheKey {
+        proxy_enabled: cfg.proxy_enabled,
+        proxy_url: cfg.proxy_url.trim().to_string(),
+        proxy_username: cfg.proxy_username.clone(),
+        proxy_password: cfg.proxy_password.clone(),
+        bypass_local: cfg.bypass_local,
+        no_proxy: cfg.no_proxy.clone(),
+        timeout_secs: timeout_secs.max(1),
+        is_local_target,
+    };
+    if let Some(cached) = client_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+        return Ok(cached);
+    }
+    let client = build_http_client_with(&cfg, vpn_active, timeout_secs, is_local_target)?;
+    let mut map = client_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= 16 {
+        map.clear();
+    }
+    map.insert(key, client.clone());
+    Ok(client)
 }
 
 // ---------- SearXNG Websuche ----------
@@ -744,12 +803,19 @@ pub fn parse_searxng_json(body: &str, max_results: usize) -> Result<Vec<SearchRe
 /// Parst die HTML-Ergebnisseite von SearXNG (`<article class="result">`) als Fallback,
 /// wenn `format=json` in der SearXNG-Instanz deaktiviert ist.
 pub fn parse_searxng_html(html: &str, max_results: usize) -> Vec<SearchResult> {
-    let article_re = Regex::new(r#"(?is)<article\b[^>]*class\s*=\s*["'][^"']*\bresult\b[^"']*["'][^>]*>(.*?)</article>"#).unwrap();
-    let h3_link_re = Regex::new(r#"(?is)<h[234]\b[^>]*>.*?<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>.*?</h[234]>"#).unwrap();
-    let any_link_re = Regex::new(r#"(?is)<a\b[^>]*href\s*=\s*["'](https?://[^"']+)["'][^>]*>(.*?)</a>"#).unwrap();
-    let content_re = Regex::new(r#"(?is)<p\b[^>]*class\s*=\s*["'][^"']*\bcontent\b[^"']*["'][^>]*>(.*?)</p>"#).unwrap();
-    let engines_block_re = Regex::new(r#"(?is)<div\b[^>]*class\s*=\s*["'][^"']*\bengines\b[^"']*["'][^>]*>(.*?)</div>"#).unwrap();
-    let span_re = Regex::new(r#"(?is)<span\b[^>]*>(.*?)</span>"#).unwrap();
+    static ARTICLE_RE: OnceLock<Regex> = OnceLock::new();
+    static H3_LINK_RE: OnceLock<Regex> = OnceLock::new();
+    static ANY_LINK_RE: OnceLock<Regex> = OnceLock::new();
+    static CONTENT_RE: OnceLock<Regex> = OnceLock::new();
+    static ENGINES_BLOCK_RE: OnceLock<Regex> = OnceLock::new();
+    static SPAN_RE: OnceLock<Regex> = OnceLock::new();
+
+    let article_re = ARTICLE_RE.get_or_init(|| Regex::new(r#"(?is)<article\b[^>]*class\s*=\s*["'][^"']*\bresult\b[^"']*["'][^>]*>(.*?)</article>"#).unwrap());
+    let h3_link_re = H3_LINK_RE.get_or_init(|| Regex::new(r#"(?is)<h[234]\b[^>]*>.*?<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>.*?</h[234]>"#).unwrap());
+    let any_link_re = ANY_LINK_RE.get_or_init(|| Regex::new(r#"(?is)<a\b[^>]*href\s*=\s*["'](https?://[^"']+)["'][^>]*>(.*?)</a>"#).unwrap());
+    let content_re = CONTENT_RE.get_or_init(|| Regex::new(r#"(?is)<p\b[^>]*class\s*=\s*["'][^"']*\bcontent\b[^"']*["'][^>]*>(.*?)</p>"#).unwrap());
+    let engines_block_re = ENGINES_BLOCK_RE.get_or_init(|| Regex::new(r#"(?is)<div\b[^>]*class\s*=\s*["'][^"']*\bengines\b[^"']*["'][^>]*>(.*?)</div>"#).unwrap());
+    let span_re = SPAN_RE.get_or_init(|| Regex::new(r#"(?is)<span\b[^>]*>(.*?)</span>"#).unwrap());
 
     let mut out = Vec::new();
     for cap in article_re.captures_iter(html) {
@@ -765,7 +831,7 @@ pub fn parse_searxng_html(html: &str, max_results: usize) -> Vec<SearchResult> {
             continue;
         };
         let url = decode_html_entities(raw_url.trim());
-        if url.is_empty() || url.starts_with('#') || url.starts_with("javascript:") {
+        if url.is_empty() || url.starts_with('#') || url.to_ascii_lowercase().starts_with("javascript:") {
             continue;
         }
         let title = {
@@ -942,12 +1008,13 @@ pub fn network_get_config() -> NetworkConfig {
 pub fn network_save_config(config: NetworkConfig) -> CmdResult<NetworkConfig> {
     let cleaned = sanitize_config(config)?;
     save_config(&cleaned)?;
+    client_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
     Ok(cleaned)
 }
 
 #[tauri::command]
-pub fn network_vpn_status() -> VpnStatus {
-    detect_vpn()
+pub async fn network_vpn_status() -> VpnStatus {
+    tokio::task::spawn_blocking(detect_vpn).await.unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1244,5 +1311,24 @@ mod tests {
 
         let capped = parse_searxng_html(html, 1);
         assert_eq!(capped.len(), 1);
+
+        // Case-insensitive javascript:-Links werden herausgefiltert.
+        let xss = r#"<article class="result"><h3><a href="JaVaScRiPt:alert(1)">Bad</a></h3></article>"#;
+        assert!(parse_searxng_html(xss, 5).is_empty());
+    }
+
+    #[test]
+    fn sets_lowercase_and_uppercase_proxy_env_vars() {
+        let cfg = NetworkConfig {
+            proxy_enabled: true,
+            proxy_url: "http://127.0.0.1:8118".to_string(),
+            bypass_local: true,
+            ..NetworkConfig::default()
+        };
+        let map: std::collections::HashMap<_, _> = proxy_env_vars_for(&cfg).into_iter().collect();
+        assert_eq!(map.get("HTTP_PROXY"), map.get("http_proxy"));
+        assert_eq!(map.get("HTTPS_PROXY"), map.get("https_proxy"));
+        assert_eq!(map.get("ALL_PROXY"), map.get("all_proxy"));
+        assert_eq!(map.get("NO_PROXY"), map.get("no_proxy"));
     }
 }

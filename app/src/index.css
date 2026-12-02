@@ -334,24 +334,31 @@ button {
 
 .pulse-dot {
   animation: pulse-dot 1.2s ease-in-out infinite;
+  will-change: opacity;
 }
 
-@keyframes shimmer {
-  0% {
-    background-position: -200% 0;
-  }
+@keyframes shimmer-opacity {
+  0%,
   100% {
-    background-position: 200% 0;
+    opacity: 0.48;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
+/* Reine GPU-kompositierte Opacity-Animation statt 60-fps-Software-Repaint via background-clip: text */
 .shimmer-text {
-  background: linear-gradient(90deg, var(--muted) 30%, var(--fg) 50%, var(--muted) 70%);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer 2.4s linear infinite;
+  color: var(--fg-2);
+  animation: shimmer-opacity 1.8s ease-in-out infinite;
+  will-change: opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot,
+  .shimmer-text {
+    animation: none;
+  }
 }
 
 @keyframes fade-in {

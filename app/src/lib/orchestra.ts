@@ -471,6 +471,14 @@ export function initOrchestra() {
     listen("policy:changed", () => refreshOrchestra()),
     listen<Note>("orch:note", (e) => deliver(e.payload)),
   ];
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const schedule = (fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      timers.delete(id);
+      fn();
+    }, ms);
+    timers.add(id);
+  };
   // Turn-Beginn, Freigaben und Turn-Ende der Untersessions beobachten.
   const unsub = useStore.subscribe((st, prev) => {
     if (st.sessions === prev.sessions) return;
@@ -485,7 +493,7 @@ export function initOrchestra() {
         else if (!s.running && wasRunning) void reportEnd(id, s);
       }
       if (!s.running && wasRunning) {
-        setTimeout(() => {
+        schedule(() => {
           flushMessages(id);
           void flushNotes(id);
         }, 0);
@@ -494,9 +502,11 @@ export function initOrchestra() {
   });
   // Einstellungen ändern die Grenzen (sync_prefs schreibt sie für Rust).
   const unprefs = useStore.subscribe((st, prev) => {
-    if (st.prefs.orchestra !== prev.prefs.orchestra) setTimeout(refreshOrchestra, 300);
+    if (st.prefs.orchestra !== prev.prefs.orchestra) schedule(refreshOrchestra, 300);
   });
   return () => {
+    for (const id of timers) clearTimeout(id);
+    timers.clear();
     uns.forEach((u) => u.then((f) => f()));
     unsub();
     unprefs();

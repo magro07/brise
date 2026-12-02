@@ -57,24 +57,19 @@ export function DesignView() {
     if (phase === "ready" && id && ready) useDesign.getState().open(id);
   }, [phase === "ready", ready]);
 
-  const activeSession = useActiveDesignSession();
+  const activeSessionId = useDesign((s) => s.designs.find((d) => d.id === s.activeId)?.sessionId);
   if (!ready) return <div className="flex flex-1 items-center justify-center text-muted">Lade Designs …</div>;
   return (
     <div data-brise="design" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <DesignTabs />
       <div className="flex min-h-0 min-w-0 flex-1">
         {activeId ? <Workbench key={activeId} /> : <DesignHome />}
-        <SidePanel session={activeSession} />
+        <SidePanel sessionId={activeSessionId} />
       </div>
       <WorkTerminal />
       <HandoffDialog />
     </div>
   );
-}
-
-function useActiveDesignSession() {
-  const sid = useDesign((s) => s.designs.find((d) => d.id === s.activeId)?.sessionId);
-  return useStore((s) => (sid ? s.sessions[sid] : undefined));
 }
 
 function DesignTabs() {

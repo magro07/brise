@@ -70,13 +70,13 @@ pub fn meter_start(app: AppHandle, meter: State<'_, Meter>) -> CmdResult<()> {
         }
     });
     ready_rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "Mikrofon antwortet nicht".to_string())??;
-    *meter.stop.lock().unwrap() = Some(tx);
+    *meter.stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     Ok(())
 }
 
 #[tauri::command]
 pub fn meter_stop(meter: State<'_, Meter>) -> CmdResult<()> {
-    if let Some(tx) = meter.stop.lock().unwrap().take() {
+    if let Some(tx) = meter.stop.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = tx.send(());
     }
     Ok(())

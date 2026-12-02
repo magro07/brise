@@ -240,7 +240,22 @@ export function BrowserPanel({ cwd }: { cwd: string }) {
   const previewUrl = useStore((s) => s.previewUrl);
   const insertIntoComposer = useStore((s) => s.insertIntoComposer);
   const activeSessionId = useStore((s) => s.activeSessionId);
-  const activeSession = useStore((s) => (s.activeSessionId ? s.sessions[s.activeSessionId] : undefined));
+  // Nur die primitive Anzahl abgeschlossener Datei-Edits abonnieren (kein 20-Hz-Re-Render beim Streaming).
+  const completedEditsCount = useStore((s) => {
+    const sess = s.activeSessionId ? s.sessions[s.activeSessionId] : undefined;
+    if (!sess) return 0;
+    let count = 0;
+    for (const item of sess.items) {
+      if (
+        item.type === "tool" &&
+        item.status === "completed" &&
+        (item.diffs.length > 0 || item.kind === "edit" || item.kind === "delete" || item.kind === "move")
+      ) {
+        count += Math.max(1, item.diffs.length);
+      }
+    }
+    return count;
+  });
 
   const [tabs, setTabs] = useState<BrowserTab[]>(() => [createTab(previewUrl)]);
   const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0].id);
@@ -268,8 +283,18 @@ export function BrowserPanel({ cwd }: { cwd: string }) {
   const lastSyncedPreviewRef = useRef<string>(normalizeTarget(previewUrl));
   const tabsRef = useRef<BrowserTab[]>(tabs);
   const activeTabIdRef = useRef<string>(activeTabId);
+  const mountedRef = useRef(true);
+  const sentTimerRef = useRef<number | null>(null);
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (sentTimerRef.current != null) window.clearTimeout(sentTimerRef.current);
+    };
+  }, []);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
@@ -286,11 +311,11 @@ export function BrowserPanel({ cwd }: { cwd: string }) {
     setScanningPorts(true);
     try {
       const found = await invoke<LocalPort[]>("browser_scan_ports");
-      setPorts(found);
+      if (mountedRef.current) setPorts(found);
     } catch {
-      setPorts([]);
+      if (mountedRef.current) setPorts([]);
     } finally {
-      setScanningPorts(false);
+      if (mountedRef.current) setScanningPorts(false);
     }
   }, []);
 
@@ -552,21 +577,6 @@ export function BrowserPanel({ cwd }: { cwd: string }) {
   }, [activeTab.target, activeTab.proxy, cwd, reloadSeq]);
 
   // Auto-Reload: überwacht abgeschlossene Datei-Änderungen der aktiven Session
-  const completedEditsCount = useMemo(() => {
-    if (!activeSession) return 0;
-    let count = 0;
-    for (const item of activeSession.items) {
-      if (
-        item.type === "tool" &&
-        item.status === "completed" &&
-        (item.diffs.length > 0 || item.kind === "edit" || item.kind === "delete" || item.kind === "move")
-      ) {
-        count += Math.max(1, item.diffs.length);
-      }
-    }
-    return count;
-  }, [activeSession]);
-
   const prevSessionRef = useRef<string | null>(activeSessionId);
   const prevEditsRef = useRef<number>(completedEditsCount);
 
@@ -649,7 +659,10 @@ export function BrowserPanel({ cwd }: { cwd: string }) {
         insertIntoComposer(lines.join("\n"));
       }
       setSentToAgent(true);
-      window.setTimeout(() => setSentToAgent(false), 1800);
+      if (sentTimerRef.current != null) window.clearTimeout(sentTimerRef.current);
+      sentTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setSentToAgent(false);
+      }, 1800);
     } catch (err) {
       setStatusNotice(`Snapshot fehlgeschlagen: ${String(err)}`);
     } finally {

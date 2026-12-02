@@ -76,16 +76,20 @@ pub struct GitStatus {
 }
 
 #[tauri::command]
-pub fn git_status(cwd: String) -> GitStatus {
-    let root = PathBuf::from(&cwd);
-    let empty = |available, is_repo| GitStatus { available, is_repo, branch: None, upstream: None, ahead: 0, behind: 0, files: vec![] };
-    if find_git().is_none() {
-        return empty(false, false);
-    }
-    let Ok(text) = git_output(&root, &["status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all"]) else {
-        return empty(true, false);
-    };
-    parse_status(&text)
+pub async fn git_status(cwd: String) -> GitStatus {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(&cwd);
+        let empty = |available, is_repo| GitStatus { available, is_repo, branch: None, upstream: None, ahead: 0, behind: 0, files: vec![] };
+        if find_git().is_none() {
+            return empty(false, false);
+        }
+        let Ok(text) = git_output(&root, &["status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all"]) else {
+            return empty(true, false);
+        };
+        parse_status(&text)
+    })
+    .await
+    .unwrap_or(GitStatus { available: false, is_repo: false, branch: None, upstream: None, ahead: 0, behind: 0, files: vec![] })
 }
 
 /// Zerlegt die Ausgabe von `git status --porcelain=v1 --branch -z`.
@@ -123,78 +127,94 @@ fn parse_status(text: &str) -> GitStatus {
 }
 
 #[tauri::command]
-pub fn git_diff(cwd: String, path: String, staged: bool) -> CmdResult<String> {
-    let root = PathBuf::from(&cwd);
-    let mut args = vec!["diff", "--no-color"];
-    if staged {
-        args.push("--cached");
-    }
-    args.extend(["--", path.as_str()]);
-    git_output(&root, &args)
+pub async fn git_diff(cwd: String, path: String, staged: bool) -> CmdResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(&cwd);
+        let mut args = vec!["diff", "--no-color"];
+        if staged {
+            args.push("--cached");
+        }
+        args.extend(["--", path.as_str()]);
+        git_output(&root, &args)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Inhalt einer Datei im letzten Commit (für den Vergleich im Editor).
 #[tauri::command]
-pub fn git_show_head(cwd: String, path: String) -> CmdResult<String> {
-    git_output(Path::new(&cwd), &["show", &format!("HEAD:{path}")])
+pub async fn git_show_head(cwd: String, path: String) -> CmdResult<String> {
+    tokio::task::spawn_blocking(move || git_output(Path::new(&cwd), &["show", &format!("HEAD:{path}")]))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_run(cwd: String, action: String, paths: Option<Vec<String>>, arg: Option<String>) -> CmdResult<String> {
-    let root = PathBuf::from(&cwd);
-    let paths = paths.unwrap_or_default();
-    let p: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let with_paths = |base: &[&str]| -> Vec<String> { base.iter().map(|s| s.to_string()).chain(std::iter::once("--".into())).chain(p.iter().map(|s| s.to_string())).collect() };
-    let args: Vec<String> = match action.as_str() {
-        "init" => vec!["init".into()],
-        "stage" => with_paths(&["add"]),
-        "stage_all" => vec!["add".into(), "-A".into()],
-        "unstage" => with_paths(&["restore", "--staged"]),
-        "discard" => with_paths(&["restore"]),
-        "commit" => vec!["commit".into(), "-m".into(), arg.ok_or("Commit-Nachricht fehlt")?],
-        "checkout" => vec!["switch".into(), arg.ok_or("Branch fehlt")?],
-        "create_branch" => vec!["switch".into(), "-c".into(), arg.ok_or("Branch fehlt")?],
-        "push" => vec!["push".into()],
-        "push_upstream" => vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()],
-        "pull" => vec!["pull".into(), "--ff-only".into()],
-        "fetch" => vec!["fetch".into()],
-        "amend" => vec!["commit".into(), "--amend".into(), "-m".into(), arg.ok_or("Commit-Nachricht fehlt")?],
-        "undo_commit" => vec!["reset".into(), "--soft".into(), "HEAD~1".into()],
-        "stash_push" => {
-            let mut a: Vec<String> = vec!["stash".into(), "push".into(), "-u".into()];
-            if let Some(msg) = arg.filter(|m| !m.trim().is_empty()) {
-                a.extend(["-m".into(), msg]);
+pub async fn git_run(cwd: String, action: String, paths: Option<Vec<String>>, arg: Option<String>) -> CmdResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(&cwd);
+        let paths = paths.unwrap_or_default();
+        let p: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let with_paths = |base: &[&str]| -> Vec<String> { base.iter().map(|s| s.to_string()).chain(std::iter::once("--".into())).chain(p.iter().map(|s| s.to_string())).collect() };
+        let args: Vec<String> = match action.as_str() {
+            "init" => vec!["init".into()],
+            "stage" => with_paths(&["add"]),
+            "stage_all" => vec!["add".into(), "-A".into()],
+            "unstage" => with_paths(&["restore", "--staged"]),
+            "discard" => with_paths(&["restore"]),
+            "commit" => vec!["commit".into(), "-m".into(), arg.ok_or("Commit-Nachricht fehlt")?],
+            "checkout" => vec!["switch".into(), arg.ok_or("Branch fehlt")?],
+            "create_branch" => vec!["switch".into(), "-c".into(), arg.ok_or("Branch fehlt")?],
+            "push" => vec!["push".into()],
+            "push_upstream" => vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()],
+            "pull" => vec!["pull".into(), "--ff-only".into()],
+            "fetch" => vec!["fetch".into()],
+            "amend" => vec!["commit".into(), "--amend".into(), "-m".into(), arg.ok_or("Commit-Nachricht fehlt")?],
+            "undo_commit" => vec!["reset".into(), "--soft".into(), "HEAD~1".into()],
+            "stash_push" => {
+                let mut a: Vec<String> = vec!["stash".into(), "push".into(), "-u".into()];
+                if let Some(msg) = arg.filter(|m| !m.trim().is_empty()) {
+                    a.extend(["-m".into(), msg]);
+                }
+                a
             }
-            a
-        }
-        "stash_pop" => ["stash", "pop"].iter().map(|s| s.to_string()).chain(opt_ref(arg)?).collect(),
-        "stash_drop" => ["stash", "drop"].iter().map(|s| s.to_string()).chain(opt_ref(arg)?).collect(),
-        "delete_branch" => vec!["branch".into(), "-d".into(), safe_ref(arg, "Branch fehlt")?],
-        "merge" => vec!["merge".into(), "--no-ff".into(), "--no-edit".into(), safe_ref(arg, "Branch fehlt")?],
-        other => return Err(format!("Unbekannte Git-Aktion {other}")),
-    };
-    // Brise-Konto als Autor, wenn so eingestellt (profile.rs).
-    let args: Vec<String> = if matches!(action.as_str(), "commit" | "amend" | "merge") { crate::profile::commit_identity().into_iter().chain(args).collect() } else { args };
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    git_output(&root, &refs)
+            "stash_pop" => ["stash", "pop"].iter().map(|s| s.to_string()).chain(opt_ref(arg)?).collect(),
+            "stash_drop" => ["stash", "drop"].iter().map(|s| s.to_string()).chain(opt_ref(arg)?).collect(),
+            "delete_branch" => vec!["branch".into(), "-d".into(), safe_ref(arg, "Branch fehlt")?],
+            "merge" => vec!["merge".into(), "--no-ff".into(), "--no-edit".into(), safe_ref(arg, "Branch fehlt")?],
+            other => return Err(format!("Unbekannte Git-Aktion {other}")),
+        };
+        // Brise-Konto als Autor, wenn so eingestellt (profile.rs).
+        let args: Vec<String> = if matches!(action.as_str(), "commit" | "amend" | "merge") { crate::profile::commit_identity().into_iter().chain(args).collect() } else { args };
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        git_output(&root, &refs)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_log(cwd: String, limit: Option<u32>) -> CmdResult<Vec<serde_json::Value>> {
-    let n = format!("-{}", limit.unwrap_or(30));
-    let text = git_output(Path::new(&cwd), &["log", &n, "--date=iso-strict", "--pretty=format:%h%x1f%an%x1f%ad%x1f%s"]).unwrap_or_default();
-    Ok(text
-        .lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split('\u{1f}').collect();
-            (f.len() == 4).then(|| json!({ "hash": f[0], "author": f[1], "date": f[2], "subject": f[3] }))
-        })
-        .collect())
+pub async fn git_log(cwd: String, limit: Option<u32>) -> CmdResult<Vec<serde_json::Value>> {
+    tokio::task::spawn_blocking(move || {
+        let n = format!("-{}", limit.unwrap_or(30));
+        let text = git_output(Path::new(&cwd), &["log", &n, "--date=iso-strict", "--pretty=format:%h%x1f%an%x1f%ad%x1f%s"]).unwrap_or_default();
+        Ok(text
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\u{1f}').collect();
+                (f.len() == 4).then(|| json!({ "hash": f[0], "author": f[1], "date": f[2], "subject": f[3] }))
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_branches(cwd: String) -> CmdResult<Vec<String>> {
-    Ok(git_output(Path::new(&cwd), &["branch", "--format=%(refname:short)"])?.lines().map(str::to_string).collect())
+pub async fn git_branches(cwd: String) -> CmdResult<Vec<String>> {
+    tokio::task::spawn_blocking(move || Ok(git_output(Path::new(&cwd), &["branch", "--format=%(refname:short)"])?.lines().map(str::to_string).collect()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // ---------- Erweiterte Ansichten (Stash, Remotes, Commit-Details, Worktrees) ----------
@@ -305,56 +325,70 @@ fn parse_worktrees(text: &str) -> Vec<serde_json::Value> {
 }
 
 #[tauri::command]
-pub fn git_stashes(cwd: String) -> CmdResult<Vec<serde_json::Value>> {
-    Ok(parse_stashes(&git_output(Path::new(&cwd), &["stash", "list", "--format=%gd%x1f%gs%x1f%cI"])?))
+pub async fn git_stashes(cwd: String) -> CmdResult<Vec<serde_json::Value>> {
+    tokio::task::spawn_blocking(move || Ok(parse_stashes(&git_output(Path::new(&cwd), &["stash", "list", "--format=%gd%x1f%gs%x1f%cI"])?)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_remotes(cwd: String) -> CmdResult<Vec<serde_json::Value>> {
-    Ok(parse_remotes(&git_output(Path::new(&cwd), &["remote", "-v"])?))
+pub async fn git_remotes(cwd: String) -> CmdResult<Vec<serde_json::Value>> {
+    tokio::task::spawn_blocking(move || Ok(parse_remotes(&git_output(Path::new(&cwd), &["remote", "-v"])?)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_commit_detail(cwd: String, hash: String) -> CmdResult<serde_json::Value> {
-    let root = Path::new(&cwd);
-    let hash = safe_ref(Some(hash), "Commit fehlt")?;
-    let meta = git_output(root, &["show", "-s", "--date=iso-strict", "--format=%H%x1f%an%x1f%ad%x1f%s%x1f%b", &hash, "--"])?;
-    let f: Vec<&str> = meta.splitn(5, '\u{1f}').collect();
-    if f.len() < 4 {
-        return Err("Commit nicht lesbar".into());
-    }
-    // Bei Merge-Commits gegen den ersten Elternteil vergleichen.
-    let stat = git_output(root, &["show", "-m", "--first-parent", "--stat", "--format=", &hash, "--"]).unwrap_or_default();
-    let diff = git_output(root, &["show", "-m", "--first-parent", "--no-color", "--format=", &hash, "--"]).unwrap_or_default();
-    let files = git_output(root, &["show", "-m", "--first-parent", "--name-status", "--format=", &hash, "--"]).unwrap_or_default();
-    Ok(json!({
-        "hash": f[0],
-        "author": f[1],
-        "date": f[2],
-        "subject": f[3],
-        "body": f.get(4).map(|b| b.trim()).unwrap_or(""),
-        "stat": stat.trim(),
-        "diff": truncate_diff(diff),
-        "files": parse_name_status(&files),
-    }))
+pub async fn git_commit_detail(cwd: String, hash: String) -> CmdResult<serde_json::Value> {
+    tokio::task::spawn_blocking(move || {
+        let root = Path::new(&cwd);
+        let hash = safe_ref(Some(hash), "Commit fehlt")?;
+        let meta = git_output(root, &["show", "-s", "--date=iso-strict", "--format=%H%x1f%an%x1f%ad%x1f%s%x1f%b", &hash, "--"])?;
+        let f: Vec<&str> = meta.splitn(5, '\u{1f}').collect();
+        if f.len() < 4 {
+            return Err("Commit nicht lesbar".into());
+        }
+        // Bei Merge-Commits gegen den ersten Elternteil vergleichen.
+        let stat = git_output(root, &["show", "-m", "--first-parent", "--stat", "--format=", &hash, "--"]).unwrap_or_default();
+        let diff = git_output(root, &["show", "-m", "--first-parent", "--no-color", "--format=", &hash, "--"]).unwrap_or_default();
+        let files = git_output(root, &["show", "-m", "--first-parent", "--name-status", "--format=", &hash, "--"]).unwrap_or_default();
+        Ok(json!({
+            "hash": f[0],
+            "author": f[1],
+            "date": f[2],
+            "subject": f[3],
+            "body": f.get(4).map(|b| b.trim()).unwrap_or(""),
+            "stat": stat.trim(),
+            "diff": truncate_diff(diff),
+            "files": parse_name_status(&files),
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_worktrees(cwd: String) -> CmdResult<Vec<serde_json::Value>> {
-    Ok(parse_worktrees(&git_output(Path::new(&cwd), &["worktree", "list", "--porcelain"])?))
+pub async fn git_worktrees(cwd: String) -> CmdResult<Vec<serde_json::Value>> {
+    tokio::task::spawn_blocking(move || Ok(parse_worktrees(&git_output(Path::new(&cwd), &["worktree", "list", "--porcelain"])?)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Diffstat von `base...HEAD` (mit `base`) oder vom Arbeitsbaum gegenüber HEAD (ohne).
 #[tauri::command]
-pub fn git_branch_diff_stat(cwd: String, base: Option<String>) -> CmdResult<serde_json::Value> {
-    let root = Path::new(&cwd);
-    let base = opt_ref(base)?;
-    let (ahead, numstat) = match &base {
-        Some(b) => (ahead_of(root, b, "HEAD"), git_output(root, &["diff", "--numstat", "--no-renames",&format!("{b}...HEAD"), "--"])?),
-        // Ohne Commits gibt es kein HEAD – dann bleibt die Liste leer.
-        None => (0, git_output(root, &["diff", "--numstat", "--no-renames","HEAD", "--"]).unwrap_or_default()),
-    };
-    Ok(json!({ "base": base, "ahead": ahead, "files": parse_numstat(&numstat) }))
+pub async fn git_branch_diff_stat(cwd: String, base: Option<String>) -> CmdResult<serde_json::Value> {
+    tokio::task::spawn_blocking(move || {
+        let root = Path::new(&cwd);
+        let base = opt_ref(base)?;
+        let (ahead, numstat) = match &base {
+            Some(b) => (ahead_of(root, b, "HEAD"), git_output(root, &["diff", "--numstat", "--no-renames", &format!("{b}...HEAD"), "--"])?),
+            // Ohne Commits gibt es kein HEAD – dann bleibt die Liste leer.
+            None => (0, git_output(root, &["diff", "--numstat", "--no-renames", "HEAD", "--"]).unwrap_or_default()),
+        };
+        Ok(json!({ "base": base, "ahead": ahead, "files": parse_numstat(&numstat) }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Installiert MinGit unter Windows (offizielles Release von git-for-windows).
@@ -368,7 +402,7 @@ pub async fn install_git(app: AppHandle) -> CmdResult<()> {
         });
     }
     let _ = app.emit("install:progress", json!({ "stage": "git", "line": "Suche aktuelles MinGit …" }));
-    let client = reqwest::Client::builder().user_agent("Brise").build().map_err(|e| e.to_string())?;
+    let client = crate::network::build_http_client(120, false)?;
     let release: serde_json::Value = client
         .get("https://api.github.com/repos/git-for-windows/git/releases/latest")
         .send()
@@ -388,10 +422,14 @@ pub async fn install_git(app: AppHandle) -> CmdResult<()> {
     let _ = app.emit("install:progress", json!({ "stage": "git", "line": format!("Lade {} …", asset["name"].as_str().unwrap_or("MinGit")) }));
     let bytes = client.get(url).send().await.map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
     let dest = data_dir().join("mingit");
-    let _ = std::fs::remove_dir_all(&dest);
-    zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))
-        .and_then(|mut z| z.extract(&dest))
-        .map_err(|e| format!("Entpacken fehlgeschlagen: {e}"))?;
+    tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(&dest);
+        zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))
+            .and_then(|mut z| z.extract(&dest))
+            .map_err(|e| format!("Entpacken fehlgeschlagen: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = app.emit("install:progress", json!({ "stage": "done", "line": "Git ist installiert." }));
     Ok(())
 }

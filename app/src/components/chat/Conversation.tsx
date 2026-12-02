@@ -256,6 +256,21 @@ const ConversationBlock = memo(function ConversationBlock({
     default:
       return null;
   }
+}, (prev, next) => {
+  if (prev.live !== next.live || prev.cwd !== next.cwd || prev.sessionId !== next.sessionId) return false;
+  if (prev.block === next.block) return true;
+  if (prev.block.kind !== next.block.kind) return false;
+  if (prev.block.kind === "item" && next.block.kind === "item") {
+    return prev.block.item === next.block.item;
+  }
+  if (prev.block.kind === "tools" && next.block.kind === "tools") {
+    if (prev.block.id !== next.block.id || prev.block.items.length !== next.block.items.length) return false;
+    for (let i = 0; i < prev.block.items.length; i++) {
+      if (prev.block.items[i] !== next.block.items[i]) return false;
+    }
+    return true;
+  }
+  return false;
 });
 
 export function Conversation({ session }: { session: Session }) {

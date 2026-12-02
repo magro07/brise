@@ -1,10 +1,10 @@
 import { handleShortcut } from "./lib/shortcuts";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type PermissionRequest } from "./lib/acp";
-import { useActiveSession, useStore } from "./lib/store";
+import { useStore } from "./lib/store";
 import { Button, TooltipProvider, clsx } from "./components/ui";
 import { TabBar } from "./components/layout/Tabs";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -15,7 +15,6 @@ import { Composer } from "./components/composer/Composer";
 import { GoalStrip, PermissionPrompt, TaskStrip } from "./components/composer/Pinned";
 import { SidePanel } from "./components/panels/SidePanel";
 import { TerminalPanel } from "./components/tools/Terminal";
-import { SettingsView } from "./components/settings/Settings";
 import { Rail } from "./components/layout/Rail";
 import { DraftHero, NoProject, StartScreen } from "./components/screens/Screens";
 import { NewProjectDialog } from "./components/screens/NewProject";
@@ -29,12 +28,13 @@ import { ShareDialog } from "./components/collab/ShareDialog";
 import { JoinDialog } from "./components/collab/JoinDialog";
 import { TeamDialog } from "./components/collab/TeamDialog";
 import { GuestPane } from "./components/collab/GuestComposer";
-import { DesignView } from "./components/design/DesignView";
-import { PluginStoreView } from "./components/plugins/PluginStore";
-import { ModStudioView } from "./components/modding/ModStudio";
-import { SwarmView } from "./components/swarm/SwarmView";
 import { useWindows } from "./lib/windows";
 import { NewWorkDialog } from "./components/workbench/parts";
+const SettingsView = lazy(() => import("./components/settings/Settings").then((m) => ({ default: m.SettingsView })));
+const DesignView = lazy(() => import("./components/design/DesignView").then((m) => ({ default: m.DesignView })));
+const PluginStoreView = lazy(() => import("./components/plugins/PluginStore").then((m) => ({ default: m.PluginStoreView })));
+const ModStudioView = lazy(() => import("./components/modding/ModStudio").then((m) => ({ default: m.ModStudioView })));
+const SwarmView = lazy(() => import("./components/swarm/SwarmView").then((m) => ({ default: m.SwarmView })));
 const ModelView = lazy(() => import("./components/model3d/ModelView").then((m) => ({ default: m.ModelView })));
 import { SecretPrompt } from "./components/secrets/SecretPrompt";
 import { initSecrets, useSecretRequest } from "./lib/secrets";
@@ -145,7 +145,9 @@ function NewModelsBanner() {
 
 function Workspace() {
   const project = useStore((s) => s.activeProject);
-  const session = useActiveSession();
+  // Nur primitive Felder der aktiven Session abonnieren, damit Workspace beim Streaming nicht im 50-ms-Takt neu rendert.
+  const hasSession = useStore((s) => !!(s.activeSessionId && s.sessions[s.activeSessionId]));
+  const activeCwd = useStore((s) => (s.activeSessionId ? s.sessions[s.activeSessionId]?.cwd : undefined) ?? s.activeProject);
   const error = useStore((s) => s.error);
   const set = useStore((s) => s.set);
   const phase = useStore((s) => s.phase);
@@ -153,10 +155,13 @@ function Workspace() {
   const panes = useStore((s) => s.panes);
   const paneWeights = useWindows((s) => s.paneWeights);
   const setPaneWeights = useWindows((s) => s.setPaneWeights);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => dragCleanupRef.current?.(), []);
 
   useEffect(() => {
-    if (project && !session && phase === "ready") prepare(project);
-  }, [project, session, phase, prepare]);
+    if (project && !hasSession && phase === "ready") prepare(project);
+  }, [project, hasSession, phase, prepare]);
 
   // Beim ersten Mal durch die App führen – erst nach dem Konto-Dialog.
   const profileDialog = useProfile((s) => s.dialog);
@@ -185,7 +190,7 @@ function Workspace() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
-        <Header session={session} />
+        <Header />
         {error && (
           <div className="mx-4 mt-2 flex items-center gap-2 rounded-lg bg-bad-soft px-3 py-2 text-[0.88em] text-bad">
             <span className="flex-1 selectable">{error}</span>
@@ -204,6 +209,7 @@ function Workspace() {
                     onDoubleClick={() => useWindows.getState().equalizePanes()}
                     onMouseDown={(e) => {
                       e.preventDefault();
+                      dragCleanupRef.current?.();
                       const container = e.currentTarget.parentElement?.parentElement;
                       if (!container) return;
                       const totalW = container.getBoundingClientRect().width || 1;
@@ -230,7 +236,9 @@ function Workspace() {
                         window.removeEventListener("mousemove", move);
                         window.removeEventListener("mouseup", up);
                         window.removeEventListener("blur", up);
+                        dragCleanupRef.current = null;
                       };
+                      dragCleanupRef.current = up;
                       window.addEventListener("mousemove", move);
                       window.addEventListener("mouseup", up);
                       window.addEventListener("blur", up);
@@ -242,9 +250,9 @@ function Workspace() {
             );
           })}
         </div>
-        <TerminalPanel cwd={session?.cwd ?? project} />
+        <TerminalPanel cwd={activeCwd ?? project} />
       </div>
-      <SidePanel session={session} />
+      <SidePanel />
     </div>
   );
 }
@@ -301,15 +309,25 @@ export default function App() {
           {sidebarOpen && <Sidebar />}
           <main className="flex min-w-0 flex-1 overflow-hidden rounded-xl border border-line bg-bg shadow-soft">
           {view === "settings" ? (
-            <SettingsView />
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-muted">Lade Einstellungen …</div>}>
+              <SettingsView />
+            </Suspense>
           ) : view === "swarm" ? (
-            <SwarmView />
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-muted">Lade Swarm …</div>}>
+              <SwarmView />
+            </Suspense>
           ) : view === "plugins" ? (
-            <PluginStoreView />
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-muted">Lade Plugins …</div>}>
+              <PluginStoreView />
+            </Suspense>
           ) : view === "mod" ? (
-            <ModStudioView />
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-muted">Lade Mod-Studio …</div>}>
+              <ModStudioView />
+            </Suspense>
           ) : view === "design" ? (
-            <DesignView />
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-muted">Lade Design-Modus …</div>}>
+              <DesignView />
+            </Suspense>
           ) : view === "3d" ? (
             <Suspense fallback={<div className="flex flex-1 items-center justify-center text-muted">Lade 3D-Modus …</div>}>
               <ModelView />

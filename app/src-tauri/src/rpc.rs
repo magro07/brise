@@ -187,7 +187,7 @@ pub fn spawn_with_env(
                 dispatch(msg, &pending, &in_tx);
             }
             // Agent weg: alle offenen Anfragen scheitern lassen.
-            for (_, tx) in pending.lock().unwrap().drain() {
+            for (_, tx) in pending.lock().unwrap_or_else(|e| e.into_inner()).drain() {
                 let _ = tx.send(Err(RpcError::closed()));
             }
         });
@@ -208,7 +208,7 @@ fn dispatch(mut msg: Value, pending: &Pending, in_tx: &mpsc::UnboundedSender<Inc
         }
         (None, Some(id)) => {
             let Some(id) = id.as_u64() else { return };
-            let Some(tx) = pending.lock().unwrap().remove(&id) else { return };
+            let Some(tx) = pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) else { return };
             let result = match msg.get("error") {
                 Some(err) => Err(RpcError::from_value(err)),
                 None => Ok(msg.get_mut("result").map(Value::take).unwrap_or(Value::Null)),
@@ -216,6 +216,17 @@ fn dispatch(mut msg: Value, pending: &Pending, in_tx: &mpsc::UnboundedSender<Inc
             let _ = tx.send(result);
         }
         (None, None) => {}
+    }
+}
+
+struct PendingGuard {
+    pending: Pending,
+    id: u64,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
     }
 }
 
@@ -236,7 +247,8 @@ impl Connection {
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        let _guard = PendingGuard { pending: self.pending.clone(), id };
         self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         rx.await.unwrap_or_else(|_| Err(RpcError::closed()))
     }

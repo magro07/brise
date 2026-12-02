@@ -188,6 +188,7 @@ export function OrchCard({ kind, refId }: { kind: "proposal" | "merge"; refId: s
 export function OpenCards({ session }: { session: Session }) {
   const proposals = useOrchestra((s) => s.book.proposals);
   const merges = useOrchestra((s) => s.book.merges);
+  if (!proposals.length && !merges.length) return null;
   const shown = new Set(session.items.flatMap((i) => (i.type === "orch" ? [i.ref] : [])));
   const open = [
     ...proposals.filter((p) => p.master === session.id && p.state === "open" && !shown.has(p.id)).map((p) => <ProposalCard key={p.id} p={p} />),
@@ -200,7 +201,6 @@ export function OpenCards({ session }: { session: Session }) {
 
 export function OrchStrip({ session }: { session: Session }) {
   const subs = useSubs(session.id);
-  const live = useStore((s) => s.sessions);
   const parent = useOrchestra((s) => s.book.subs.find((x) => x.id === session.id));
   const masterTitle = useStore((s) => (parent ? (s.sessions[parent.master]?.title ?? s.index.find((x) => x.sessionId === parent.master)?.title) : undefined));
   if (parent) {
@@ -217,7 +217,7 @@ export function OrchStrip({ session }: { session: Session }) {
     );
   }
   if (!subs.length) return null;
-  return <MasterStrip session={session} subs={subs} live={live} />;
+  return <MasterStrip session={session} subs={subs} />;
 }
 
 /** Laufkosten der Master-Session (Journal), aktualisiert nach jedem Turn. */
@@ -238,9 +238,18 @@ function useMasterCosts(master: string, deps: unknown[]): MasterCosts | null {
 
 const euro = (n: number) => n.toLocaleString("de-DE", { style: "currency", currency: "EUR", minimumFractionDigits: 2, maximumFractionDigits: n < 0.1 ? 3 : 2 });
 
-function MasterStrip({ session, subs, live }: { session: Session; subs: SubSession[]; live: Record<string, Session> }) {
-  const busy = subs.map((s) => `${s.id}:${live[s.id]?.running ? 1 : 0}`).join(",");
-  const costs = useMasterCosts(session.id, [busy, session.running]);
+function MasterStrip({ session, subs }: { session: Session; subs: SubSession[] }) {
+  // Nur kompakten Status-Schlüssel der eigenen Untersessions abonnieren, nicht `s.sessions` beim Streaming.
+  const subKey = useStore((st) =>
+    subs
+      .map((s) => {
+        const l = st.sessions[s.id];
+        return `${s.id}:${l?.running ? 1 : 0}:${l?.pending.length ? 1 : 0}`;
+      })
+      .join("|"),
+  );
+  const live = useStore.getState().sessions;
+  const costs = useMasterCosts(session.id, [subKey, session.running]);
   const model = String(session.config.find((o) => o.id === "model")?.currentValue ?? "");
   const workers = costs?.costs.workers.reduce((a, w) => a + w.cost, 0) ?? 0;
   const [log, setLog] = useState(false);
@@ -316,15 +325,23 @@ function DecisionLog({ decisions }: { decisions: (Decision & { title: string })[
 
 export function SubRows({ master, activeId }: { master: string; activeId: string | null }) {
   const subs = useSubs(master);
-  const live = useStore((s) => s.sessions);
   if (!subs.length) return null;
   return (
     <div className="ml-3 border-l border-line pl-1.5" data-brise="orch-subs">
       {subs.map((s) => (
-        <SubRow key={s.id} sub={s} status={liveStatus(s, live[s.id])} active={s.id === activeId} title={live[s.id]?.title ?? s.title} />
+        <SubRowLive key={s.id} sub={s} active={s.id === activeId} />
       ))}
     </div>
   );
+}
+
+function SubRowLive({ sub, active }: { sub: SubSession; active: boolean }) {
+  // Nur primitive Statusfelder der eigenen Untersession abonnieren (verhindert 20-Hz-Re-Renders der Seitenleiste).
+  const running = useStore((s) => !!s.sessions[sub.id]?.running);
+  const waiting = useStore((s) => (s.sessions[sub.id]?.pending.length ?? 0) > 0);
+  const liveTitle = useStore((s) => s.sessions[sub.id]?.title);
+  const status: SubStatus = running ? (waiting ? "waiting" : "running") : sub.status;
+  return <SubRow sub={sub} status={status} active={active} title={liveTitle ?? sub.title} />;
 }
 
 function SubRow({ sub, status, active, title }: { sub: SubSession; status: SubStatus; active: boolean; title: string }) {

@@ -139,6 +139,15 @@ impl HarnessSession {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionMeta {
+    session_id: String,
+    cwd: String,
+    title: String,
+    updated_at: String,
+}
+
 fn list_stored_sessions(cwd_filter: Option<&str>) -> Vec<Value> {
     let Ok(rd) = std::fs::read_dir(sessions_dir()) else { return vec![] };
     let mut out = Vec::new();
@@ -148,7 +157,8 @@ fn list_stored_sessions(cwd_filter: Option<&str>) -> Vec<Value> {
             continue;
         }
         let Ok(bytes) = std::fs::read(&p) else { continue };
-        let Ok(s) = serde_json::from_slice::<HarnessSession>(&bytes) else { continue };
+        // Nur Metadaten deserialisieren, damit lange Nachrichtenverläufe nicht in den RAM geladen werden.
+        let Ok(s) = serde_json::from_slice::<SessionMeta>(&bytes) else { continue };
         if let Some(filter) = cwd_filter {
             if !filter.is_empty() && s.cwd != filter {
                 continue;
@@ -365,6 +375,8 @@ struct LiveSession {
 #[derive(Clone)]
 struct HarnessState {
     sessions: Arc<AsyncMutex<HashMap<String, Arc<AsyncMutex<LiveSession>>>>>,
+    /// Lock-freie Cancel-Flags je Session, damit `session/cancel` nie auf einen Session-Lock warten muss.
+    cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     out: RpcOut,
 }
 
@@ -873,73 +885,98 @@ async fn execute_tool(
             let rel = args["path"].as_str().unwrap_or("").trim();
             let root = if rel.is_empty() { PathBuf::from(cwd) } else { resolve_path(cwd, rel) };
             let max_depth = args["max_depth"].as_u64().unwrap_or(3).clamp(1, 8) as usize;
-            let mut entries = Vec::new();
-            let walker = WalkBuilder::new(&root)
-                .max_depth(Some(max_depth))
-                .hidden(false)
-                .filter_entry(|e| {
-                    let n = e.file_name().to_string_lossy();
-                    !matches!(n.as_ref(), ".git" | "node_modules" | "target" | ".next" | "__pycache__" | ".venv")
-                })
-                .build();
-            for item in walker.flatten().skip(1) {
-                if entries.len() >= 250 {
-                    entries.push("… (auf 250 Einträge begrenzt)".into());
-                    break;
+            let cancel_flag = cancel.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let mut entries = Vec::new();
+                let walker = WalkBuilder::new(&root)
+                    .max_depth(Some(max_depth))
+                    .hidden(false)
+                    .filter_entry(|e| {
+                        let n = e.file_name().to_string_lossy();
+                        !matches!(n.as_ref(), ".git" | "node_modules" | "target" | ".next" | "__pycache__" | ".venv")
+                    })
+                    .build();
+                for item in walker.flatten().skip(1) {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        return Err("Abgebrochen.".to_string());
+                    }
+                    if entries.len() >= 250 {
+                        entries.push("… (auf 250 Einträge begrenzt)".into());
+                        break;
+                    }
+                    let display = item.path().strip_prefix(&root).unwrap_or(item.path()).display().to_string();
+                    let suffix = if item.file_type().is_some_and(|t| t.is_dir()) { "/" } else { "" };
+                    entries.push(format!("{display}{suffix}"));
                 }
-                let display = item.path().strip_prefix(&root).unwrap_or(item.path()).display().to_string();
-                let suffix = if item.file_type().is_some_and(|t| t.is_dir()) { "/" } else { "" };
-                entries.push(format!("{display}{suffix}"));
+                Ok(entries)
+            })
+            .await;
+            match res {
+                Ok(Ok(entries)) => ToolOutcome { text: if entries.is_empty() { "(leer)".into() } else { entries.join("\n") }, ok: true, diff: None },
+                Ok(Err(msg)) => ToolOutcome { text: msg, ok: false, diff: None },
+                Err(e) => ToolOutcome { text: format!("Verzeichnisscan fehlgeschlagen: {e}"), ok: false, diff: None },
             }
-            ToolOutcome { text: if entries.is_empty() { "(leer)".into() } else { entries.join("\n") }, ok: true, diff: None }
         }
         "search_files" => {
-            let query = args["query"].as_str().unwrap_or("").trim();
+            let query = args["query"].as_str().unwrap_or("").trim().to_string();
             if query.is_empty() {
                 return ToolOutcome { text: "Fehler: query fehlt".into(), ok: false, diff: None };
             }
             let rel = args["path"].as_str().unwrap_or("").trim();
             let root = if rel.is_empty() { PathBuf::from(cwd) } else { resolve_path(cwd, rel) };
+            let cwd_owned = PathBuf::from(cwd);
             let case_sensitive = args["case_sensitive"].as_bool().unwrap_or(false);
-            let re = RegexBuilder::new(query)
+            let re = RegexBuilder::new(&query)
                 .case_insensitive(!case_sensitive)
                 .build()
-                .or_else(|_| RegexBuilder::new(&regex::escape(query)).case_insensitive(!case_sensitive).build());
+                .or_else(|_| RegexBuilder::new(&regex::escape(&query)).case_insensitive(!case_sensitive).build());
             let Ok(re) = re else {
                 return ToolOutcome { text: "Ungültiger Suchausdruck".into(), ok: false, diff: None };
             };
-            let mut hits = Vec::new();
-            let walker = WalkBuilder::new(&root)
-                .hidden(false)
-                .filter_entry(|e| {
-                    let n = e.file_name().to_string_lossy();
-                    !matches!(n.as_ref(), ".git" | "node_modules" | "target" | "dist" | ".next" | "__pycache__" | ".venv")
-                })
-                .build();
-            'outer: for item in walker.flatten() {
-                if !item.file_type().is_some_and(|t| t.is_file()) {
-                    continue;
-                }
-                if item.metadata().is_ok_and(|m| m.len() > 512_000) {
-                    continue;
-                }
-                let Ok(text) = std::fs::read_to_string(item.path()) else { continue };
-                let rel_path = item.path().strip_prefix(Path::new(cwd)).unwrap_or(item.path()).display();
-                for (i, line) in text.lines().enumerate() {
-                    if re.is_match(line) {
-                        let snippet: String = line.trim().chars().take(180).collect();
-                        hits.push(format!("{rel_path}:{}: {snippet}", i + 1));
-                        if hits.len() >= 100 {
-                            hits.push("… (auf 100 Treffer begrenzt)".into());
-                            break 'outer;
+            let cancel_flag = cancel.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let mut hits = Vec::new();
+                let walker = WalkBuilder::new(&root)
+                    .hidden(false)
+                    .filter_entry(|e| {
+                        let n = e.file_name().to_string_lossy();
+                        !matches!(n.as_ref(), ".git" | "node_modules" | "target" | "dist" | ".next" | "__pycache__" | ".venv")
+                    })
+                    .build();
+                'outer: for item in walker.flatten() {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        return Err("Abgebrochen.".to_string());
+                    }
+                    if !item.file_type().is_some_and(|t| t.is_file()) {
+                        continue;
+                    }
+                    if item.metadata().is_ok_and(|m| m.len() > 512_000) {
+                        continue;
+                    }
+                    let Ok(text) = std::fs::read_to_string(item.path()) else { continue };
+                    let rel_path = item.path().strip_prefix(&cwd_owned).unwrap_or(item.path()).display();
+                    for (i, line) in text.lines().enumerate() {
+                        if re.is_match(line) {
+                            let snippet: String = line.trim().chars().take(180).collect();
+                            hits.push(format!("{rel_path}:{}: {snippet}", i + 1));
+                            if hits.len() >= 100 {
+                                hits.push("… (auf 100 Treffer begrenzt)".into());
+                                break 'outer;
+                            }
                         }
                     }
                 }
-            }
-            ToolOutcome {
-                text: if hits.is_empty() { format!("Keine Treffer für „{query}“.") } else { hits.join("\n") },
-                ok: true,
-                diff: None,
+                Ok(hits)
+            })
+            .await;
+            match res {
+                Ok(Ok(hits)) => ToolOutcome {
+                    text: if hits.is_empty() { format!("Keine Treffer für „{query}“.") } else { hits.join("\n") },
+                    ok: true,
+                    diff: None,
+                },
+                Ok(Err(msg)) => ToolOutcome { text: msg, ok: false, diff: None },
+                Err(e) => ToolOutcome { text: format!("Dateisuche fehlgeschlagen: {e}"), ok: false, diff: None },
             }
         }
         "run_shell" => {
@@ -976,38 +1013,66 @@ async fn execute_tool(
             };
             let stdout_pipe = child.stdout.take();
             let stderr_pipe = child.stderr.take();
-            let read_out = tokio::spawn(async move {
+            // Ausgabe auf 256 KB im RAM begrenzen, aber Pipe weiter leeren, damit der Kindprozess nicht blockiert.
+            async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(mut reader: R, limit: usize) -> Vec<u8> {
                 let mut buf = Vec::new();
-                if let Some(mut s) = stdout_pipe {
-                    let _ = tokio::io::AsyncReadExt::read_to_end(&mut s, &mut buf).await;
+                let mut tmp = [0u8; 8192];
+                loop {
+                    match tokio::io::AsyncReadExt::read(&mut reader, &mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if buf.len() < limit {
+                                let take = (limit - buf.len()).min(n);
+                                buf.extend_from_slice(&tmp[..take]);
+                            }
+                        }
+                    }
                 }
                 buf
+            }
+            let read_out = tokio::spawn(async move {
+                match stdout_pipe {
+                    Some(s) => read_bounded(s, 256 * 1024).await,
+                    None => Vec::new(),
+                }
             });
             let read_err = tokio::spawn(async move {
-                let mut buf = Vec::new();
-                if let Some(mut s) = stderr_pipe {
-                    let _ = tokio::io::AsyncReadExt::read_to_end(&mut s, &mut buf).await;
+                match stderr_pipe {
+                    Some(s) => read_bounded(s, 128 * 1024).await,
+                    None => Vec::new(),
                 }
-                buf
             });
             let deadline = tokio::time::Instant::now() + timeout;
             let status = loop {
                 if cancel.load(Ordering::SeqCst) {
                     let _ = child.kill().await;
+                    read_out.abort();
+                    read_err.abort();
+                    let _ = tokio::time::timeout(Duration::from_millis(300), child.wait()).await;
                     return ToolOutcome { text: "Abgebrochen.".into(), ok: false, diff: None };
                 }
                 match child.try_wait() {
                     Ok(Some(st)) => break Ok(st),
                     Ok(None) if tokio::time::Instant::now() >= deadline => {
                         let _ = child.kill().await;
+                        let _ = tokio::time::timeout(Duration::from_millis(300), child.wait()).await;
                         break Err(format!("Zeitüberschreitung nach {} s", timeout.as_secs()));
                     }
                     Ok(None) => tokio::time::sleep(Duration::from_millis(60)).await,
                     Err(e) => break Err(format!("Warten fehlgeschlagen: {e}")),
                 }
             };
-            let out_bytes = read_out.await.unwrap_or_default();
-            let err_bytes = read_err.await.unwrap_or_default();
+            // Nach dem Ende/Kill höchstens 500 ms auf offene Pipes (z. B. verwaiste Kindprozesse) warten.
+            let out_bytes = tokio::time::timeout(Duration::from_millis(500), read_out)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            let err_bytes = tokio::time::timeout(Duration::from_millis(500), read_err)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
             match status {
                 Ok(st) => {
                     let code = st.code().unwrap_or(-1);
@@ -1071,9 +1136,12 @@ async fn execute_tool(
             }
         }
         "brise_browser_open" | "brise_open_view" | "brise_set_custom_css" | "list_connections" | "ssh_exec" => {
-            match crate::customize::invoke_app_tool(name, args) {
-                Ok(t) => ToolOutcome { text: t, ok: true, diff: None },
-                Err(e) => ToolOutcome { text: e, ok: false, diff: None },
+            let tool_name = name.to_string();
+            let tool_args = args.clone();
+            match tokio::task::spawn_blocking(move || crate::customize::invoke_app_tool(&tool_name, &tool_args)).await {
+                Ok(Ok(t)) => ToolOutcome { text: t, ok: true, diff: None },
+                Ok(Err(e)) => ToolOutcome { text: e, ok: false, diff: None },
+                Err(e) => ToolOutcome { text: format!("App-Werkzeug fehlgeschlagen: {e}"), ok: false, diff: None },
             }
         }
         other => ToolOutcome { text: format!("Unbekanntes Werkzeug: {other}"), ok: false, diff: None },
@@ -1236,68 +1304,168 @@ async fn stream_openai(
 
     let mut turn = LlmTurn::default();
     let mut tc_map: BTreeMap<usize, ToolCallRecord> = BTreeMap::new();
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::new();
 
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Stream-Fehler: {e}"))? {
+    'stream: while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Stream-Fehler: {e}"))? {
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(nl) = buf.find('\n') {
-            let line = buf[..nl].trim().to_string();
-            buf.drain(..=nl);
-            if line.is_empty() || line.starts_with(':') {
-                continue;
-            }
-            let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
-            if data == "[DONE]" {
-                break;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
-            if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
-                turn.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(turn.input_tokens);
-                turn.output_tokens = u["completion_tokens"].as_u64().unwrap_or(turn.output_tokens);
-            }
-            let delta = &v["choices"][0]["delta"];
-            if let Some(r) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()) {
-                if !r.is_empty() {
-                    turn.thought.push_str(r);
-                    if let Some(sid) = session_id {
-                        out.session_update(sid, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": r } }));
-                    }
-                }
-            }
-            if let Some(t) = delta["content"].as_str() {
-                if !t.is_empty() {
-                    turn.text.push_str(t);
-                    if let Some(sid) = session_id {
-                        out.session_update(sid, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
-                    }
-                }
-            }
-            if let Some(arr) = delta["tool_calls"].as_array() {
-                for tc in arr {
-                    let idx = tc["index"].as_u64().unwrap_or(0) as usize;
-                    let entry = tc_map.entry(idx).or_insert_with(|| ToolCallRecord {
-                        id: random_id("call"),
-                        name: String::new(),
-                        arguments: String::new(),
-                    });
-                    if let Some(id) = tc["id"].as_str().filter(|s| !s.is_empty()) {
-                        entry.id = id.to_string();
-                    }
-                    if let Some(name) = tc["function"]["name"].as_str().filter(|s| !s.is_empty()) {
-                        entry.name.push_str(name);
-                    }
-                    if let Some(args) = tc["function"]["arguments"].as_str() {
-                        entry.arguments.push_str(args);
-                    }
-                }
+        buf.extend_from_slice(&chunk);
+        for line in drain_sse_lines(&mut buf) {
+            if process_openai_sse_line(&line, &mut turn, &mut tc_map, session_id, out) {
+                break 'stream;
             }
         }
     }
+    if !buf.is_empty() && !cancel.load(Ordering::SeqCst) {
+        let trailing = String::from_utf8_lossy(&buf).trim().to_string();
+        process_openai_sse_line(&trailing, &mut turn, &mut tc_map, session_id, out);
+    }
     turn.tool_calls = tc_map.into_values().filter(|tc| !tc.name.is_empty()).collect();
     Ok(turn)
+}
+
+/// Extrahiert vollständige Zeilen aus einem rohen Byte-Puffer, ohne Mehrbyte-UTF-8-Zeichen
+/// (wie Umlaute oder Emojis) an Chunk-Grenzen zu beschädigen.
+fn drain_sse_lines(buf: &mut Vec<u8>) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while let Some(rel) = buf[start..].iter().position(|&b| b == b'\n') {
+        let end = start + rel;
+        let slice = if end > start && buf[end - 1] == b'\r' {
+            &buf[start..end - 1]
+        } else {
+            &buf[start..end]
+        };
+        lines.push(String::from_utf8_lossy(slice).trim().to_string());
+        start = end + 1;
+    }
+    if start > 0 {
+        buf.drain(..start);
+    }
+    lines
+}
+
+fn process_openai_sse_line(
+    line: &str,
+    turn: &mut LlmTurn,
+    tc_map: &mut BTreeMap<usize, ToolCallRecord>,
+    session_id: Option<&str>,
+    out: &RpcOut,
+) -> bool {
+    if line.is_empty() || line.starts_with(':') {
+        return false;
+    }
+    let Some(data) = line.strip_prefix("data:").map(str::trim) else { return false };
+    if data == "[DONE]" {
+        return true;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(data) else { return false };
+    if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+        turn.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(turn.input_tokens);
+        turn.output_tokens = u["completion_tokens"].as_u64().unwrap_or(turn.output_tokens);
+    }
+    let delta = &v["choices"][0]["delta"];
+    if let Some(r) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()) {
+        if !r.is_empty() {
+            turn.thought.push_str(r);
+            if let Some(sid) = session_id {
+                out.session_update(sid, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": r } }));
+            }
+        }
+    }
+    if let Some(t) = delta["content"].as_str() {
+        if !t.is_empty() {
+            turn.text.push_str(t);
+            if let Some(sid) = session_id {
+                out.session_update(sid, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
+            }
+        }
+    }
+    if let Some(arr) = delta["tool_calls"].as_array() {
+        for tc in arr {
+            let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+            let entry = tc_map.entry(idx).or_insert_with(|| ToolCallRecord {
+                id: random_id("call"),
+                name: String::new(),
+                arguments: String::new(),
+            });
+            if let Some(id) = tc["id"].as_str().filter(|s| !s.is_empty()) {
+                entry.id = id.to_string();
+            }
+            if let Some(name) = tc["function"]["name"].as_str().filter(|s| !s.is_empty()) {
+                entry.name.push_str(name);
+            }
+            if let Some(args) = tc["function"]["arguments"].as_str() {
+                entry.arguments.push_str(args);
+            }
+        }
+    }
+    false
+}
+
+fn process_anthropic_sse_line(
+    line: &str,
+    turn: &mut LlmTurn,
+    tc_map: &mut BTreeMap<usize, ToolCallRecord>,
+    session_id: Option<&str>,
+    out: &RpcOut,
+) {
+    let Some(data) = line.strip_prefix("data:").map(str::trim) else { return };
+    let Ok(v) = serde_json::from_str::<Value>(data) else { return };
+    match v["type"].as_str().unwrap_or("") {
+        "message_start" => {
+            turn.input_tokens = v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(turn.input_tokens);
+        }
+        "message_delta" => {
+            turn.output_tokens = v["usage"]["output_tokens"].as_u64().unwrap_or(turn.output_tokens);
+        }
+        "content_block_start" => {
+            let idx = v["index"].as_u64().unwrap_or(0) as usize;
+            let block = &v["content_block"];
+            if block["type"] == "tool_use" {
+                tc_map.insert(
+                    idx,
+                    ToolCallRecord {
+                        id: block["id"].as_str().map(str::to_string).unwrap_or_else(|| random_id("call")),
+                        name: block["name"].as_str().unwrap_or("").to_string(),
+                        arguments: String::new(),
+                    },
+                );
+            }
+        }
+        "content_block_delta" => {
+            let idx = v["index"].as_u64().unwrap_or(0) as usize;
+            let delta = &v["delta"];
+            match delta["type"].as_str().unwrap_or("") {
+                "thinking_delta" => {
+                    if let Some(t) = delta["thinking"].as_str().filter(|s| !s.is_empty()) {
+                        turn.thought.push_str(t);
+                        if let Some(sid) = session_id {
+                            out.session_update(sid, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": t } }));
+                        }
+                    }
+                }
+                "text_delta" => {
+                    if let Some(t) = delta["text"].as_str().filter(|s| !s.is_empty()) {
+                        turn.text.push_str(t);
+                        if let Some(sid) = session_id {
+                            out.session_update(sid, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
+                        }
+                    }
+                }
+                "input_json_delta" => {
+                    if let Some(part) = delta["partial_json"].as_str() {
+                        if let Some(entry) = tc_map.get_mut(&idx) {
+                            entry.arguments.push_str(part);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1367,72 +1535,20 @@ async fn stream_anthropic(
 
     let mut turn = LlmTurn::default();
     let mut tc_map: BTreeMap<usize, ToolCallRecord> = BTreeMap::new();
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::new();
 
     while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Stream-Fehler: {e}"))? {
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(nl) = buf.find('\n') {
-            let line = buf[..nl].trim().to_string();
-            buf.drain(..=nl);
-            let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
-            let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
-            match v["type"].as_str().unwrap_or("") {
-                "message_start" => {
-                    turn.input_tokens = v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(turn.input_tokens);
-                }
-                "message_delta" => {
-                    turn.output_tokens = v["usage"]["output_tokens"].as_u64().unwrap_or(turn.output_tokens);
-                }
-                "content_block_start" => {
-                    let idx = v["index"].as_u64().unwrap_or(0) as usize;
-                    let block = &v["content_block"];
-                    if block["type"] == "tool_use" {
-                        tc_map.insert(
-                            idx,
-                            ToolCallRecord {
-                                id: block["id"].as_str().map(str::to_string).unwrap_or_else(|| random_id("call")),
-                                name: block["name"].as_str().unwrap_or("").to_string(),
-                                arguments: String::new(),
-                            },
-                        );
-                    }
-                }
-                "content_block_delta" => {
-                    let idx = v["index"].as_u64().unwrap_or(0) as usize;
-                    let delta = &v["delta"];
-                    match delta["type"].as_str().unwrap_or("") {
-                        "thinking_delta" => {
-                            if let Some(t) = delta["thinking"].as_str().filter(|s| !s.is_empty()) {
-                                turn.thought.push_str(t);
-                                if let Some(sid) = session_id {
-                                    out.session_update(sid, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": t } }));
-                                }
-                            }
-                        }
-                        "text_delta" => {
-                            if let Some(t) = delta["text"].as_str().filter(|s| !s.is_empty()) {
-                                turn.text.push_str(t);
-                                if let Some(sid) = session_id {
-                                    out.session_update(sid, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
-                                }
-                            }
-                        }
-                        "input_json_delta" => {
-                            if let Some(part) = delta["partial_json"].as_str() {
-                                if let Some(entry) = tc_map.get_mut(&idx) {
-                                    entry.arguments.push_str(part);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                _ => {}
-            }
+        buf.extend_from_slice(&chunk);
+        for line in drain_sse_lines(&mut buf) {
+            process_anthropic_sse_line(&line, &mut turn, &mut tc_map, session_id, out);
         }
+    }
+    if !buf.is_empty() && !cancel.load(Ordering::SeqCst) {
+        let trailing = String::from_utf8_lossy(&buf).trim().to_string();
+        process_anthropic_sse_line(&trailing, &mut turn, &mut tc_map, session_id, out);
     }
     turn.tool_calls = tc_map.into_values().filter(|tc| !tc.name.is_empty()).collect();
     Ok(turn)
@@ -1463,6 +1579,13 @@ async fn run_native_subagent(
     if api_key.is_none() && !provider.key_optional() {
         return ToolOutcome { text: format!("Subagent @{name}: Kein API-Schlüssel für {}.", provider.name), ok: false, diff: None };
     }
+    // Pro Subagent-Provider eigenen gecachten Client holen, damit Proxy & VPN-Kill-Switch
+    // auch dann greifen, wenn der Hauptagent lokal und der Subagent extern läuft (oder umgekehrt).
+    let sub_client = match crate::network::build_http_client(180, provider.is_local()) {
+        Ok(c) => c,
+        Err(e) => return ToolOutcome { text: format!("Subagent @{name}: {e}"), ok: false, diff: None },
+    };
+    let _ = client;
     let system = format!(
         "Du bist der spezialisierte Subagent @{name} (Rolle: {role}) im Brise Native Harness.\n\
          Arbeitsverzeichnis: {cwd}\n\
@@ -1480,9 +1603,9 @@ async fn run_native_subagent(
             return ToolOutcome { text: format!("Subagent @{name} abgebrochen."), ok: false, diff: None };
         }
         let turn = if provider.kind == ANTHROPIC {
-            stream_anthropic(client, &provider, api_key.as_deref(), &model_name, &system, &history, "low", tools_an.clone(), None, out, cancel).await
+            stream_anthropic(&sub_client, &provider, api_key.as_deref(), &model_name, &system, &history, "low", tools_an.clone(), None, out, cancel).await
         } else {
-            stream_openai(client, &provider, api_key.as_deref(), &model_name, &system, &history, "low", tools_oa.clone(), None, out, cancel).await
+            stream_openai(&sub_client, &provider, api_key.as_deref(), &model_name, &system, &history, "low", tools_oa.clone(), None, out, cancel).await
         };
         let turn = match turn {
             Ok(t) => t,
@@ -1594,11 +1717,14 @@ async fn run_prompt_turn(state: HarnessState, session_id: String, prompt_blocks:
             }));
         }
 
-        let history = sess_arc.lock().await.data.messages.clone();
+        let (history, plan_mode) = {
+            let s = sess_arc.lock().await;
+            (s.data.messages.clone(), s.data.mode == "plan")
+        };
         let turn = if provider.kind == ANTHROPIC {
-            stream_anthropic(&client, &provider, api_key.as_deref(), &model_name, &system, &history, &thinking, anthropic_tools_for(true, false), Some(&session_id), &state.out, &cancel).await?
+            stream_anthropic(&client, &provider, api_key.as_deref(), &model_name, &system, &history, &thinking, anthropic_tools_for(true, plan_mode), Some(&session_id), &state.out, &cancel).await?
         } else {
-            stream_openai(&client, &provider, api_key.as_deref(), &model_name, &system, &history, &thinking, openai_tools_for(true, false), Some(&session_id), &state.out, &cancel).await?
+            stream_openai(&client, &provider, api_key.as_deref(), &model_name, &system, &history, &thinking, openai_tools_for(true, plan_mode), Some(&session_id), &state.out, &cancel).await?
         };
         total_in += turn.input_tokens;
         total_out += turn.output_tokens;
@@ -1676,8 +1802,20 @@ async fn run_prompt_turn(state: HarnessState, session_id: String, prompt_blocks:
             continue;
         }
 
-        for tc in &turn.tool_calls {
+        for (tc_idx, tc) in turn.tool_calls.iter().enumerate() {
             if cancel.load(Ordering::SeqCst) {
+                // Für alle noch offenen Tool-Calls synthetische Abbruch-Antworten speichern,
+                // damit OpenAI/Anthropic bei der nächsten Nachricht keinen HTTP-400-Fehler liefern.
+                let mut s = sess_arc.lock().await;
+                for remaining in &turn.tool_calls[tc_idx..] {
+                    s.data.messages.push(ChatMessage::Tool {
+                        tool_call_id: remaining.id.clone(),
+                        name: remaining.name.clone(),
+                        content: "Vom Nutzer abgebrochen.".into(),
+                    });
+                }
+                s.data.updated_at = iso_now();
+                s.data.save();
                 return Ok(json!({
                     "stopReason": "cancelled",
                     "usage": { "inputTokens": total_in, "outputTokens": total_out, "totalTokens": total_in + total_out }
@@ -1860,13 +1998,20 @@ async fn handle_request(state: HarnessState, id: Value, method: String, params: 
                 messages: Vec::new(),
             };
             data.save();
-            let live = Arc::new(AsyncMutex::new(LiveSession {
-                data,
-                cancel: Arc::new(AtomicBool::new(false)),
-                always_allow: HashSet::new(),
-                model_autonomous: false,
-            }));
-            state.sessions.lock().await.insert(sid.clone(), live);
+            // Bereits aktive Live-Session nicht überschreiben, damit ihr Cancel-Token und
+            // Freigaben (always_allow / model_autonomous) erhalten bleiben.
+            let already_live = state.sessions.lock().await.contains_key(&sid);
+            if !already_live {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let live = Arc::new(AsyncMutex::new(LiveSession {
+                    data,
+                    cancel: cancel.clone(),
+                    always_allow: HashSet::new(),
+                    model_autonomous: false,
+                }));
+                state.cancels.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), cancel);
+                state.sessions.lock().await.insert(sid.clone(), live);
+            }
             state.out.respond_ok(
                 id,
                 json!({
@@ -1892,13 +2037,20 @@ async fn handle_request(state: HarnessState, id: Value, method: String, params: 
             if data.cwd.is_empty() {
                 data.cwd = cwd;
             }
-            let live = Arc::new(AsyncMutex::new(LiveSession {
-                data,
-                cancel: Arc::new(AtomicBool::new(false)),
-                always_allow: HashSet::new(),
-                model_autonomous: false,
-            }));
-            state.sessions.lock().await.insert(sid.clone(), live);
+            // Bereits aktive Live-Session nicht überschreiben, damit ihr Cancel-Token und
+            // Freigaben (always_allow / model_autonomous) erhalten bleiben.
+            let already_live = state.sessions.lock().await.contains_key(&sid);
+            if !already_live {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let live = Arc::new(AsyncMutex::new(LiveSession {
+                    data,
+                    cancel: cancel.clone(),
+                    always_allow: HashSet::new(),
+                    model_autonomous: false,
+                }));
+                state.cancels.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), cancel);
+                state.sessions.lock().await.insert(sid.clone(), live);
+            }
             for m in replay {
                 match m {
                     ChatMessage::User { text } => {
@@ -1931,6 +2083,7 @@ async fn handle_request(state: HarnessState, id: Value, method: String, params: 
         "session/delete" => {
             let sid = params["sessionId"].as_str().unwrap_or("");
             state.sessions.lock().await.remove(sid);
+            state.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
             if let Some(p) = safe_session_file(sid) {
                 let _ = std::fs::remove_file(p);
             }
@@ -2003,6 +2156,7 @@ async fn serve() {
     };
     let state = HarnessState {
         sessions: Arc::new(AsyncMutex::new(HashMap::new())),
+        cancels: Arc::new(Mutex::new(HashMap::new())),
         out: out.clone(),
     };
 
@@ -2030,11 +2184,11 @@ async fn serve() {
                 tokio::spawn(handle_request(st, id, method, params));
             }
             None => {
-                // Notification (z. B. session/cancel).
+                // Notification (z. B. session/cancel) – lock-frei über die Cancel-Map, blockiert nie die Stdin-Schleife.
                 if method == "session/cancel" {
                     if let Some(sid) = params["sessionId"].as_str() {
-                        if let Some(sess) = state.sessions.lock().await.get(sid).cloned() {
-                            sess.lock().await.cancel.store(true, Ordering::SeqCst);
+                        if let Some(flag) = state.cancels.lock().unwrap_or_else(|e| e.into_inner()).get(sid).cloned() {
+                            flag.store(true, Ordering::SeqCst);
                         }
                     }
                 }
@@ -2096,5 +2250,21 @@ mod tests {
         assert_eq!(msgs.len(), 3);
         assert_eq!(msgs[2]["role"], "user");
         assert_eq!(msgs[2]["content"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn utf8_byte_buffer_handles_split_umlauts_and_emojis() {
+        // Multi-Byte UTF-8 („Größe 🚀“) mitten im Zeichen an Chunk-Grenzen aufspalten.
+        let payload = "data: {\"content\":\"Größe 🚀\"}\r\ndata: [DONE]\n";
+        let bytes = payload.as_bytes();
+        // Split mitten in 'ö' (2 Bytes) und mitten in '🚀' (4 Bytes).
+        let mut buf = Vec::new();
+        let mut lines = Vec::new();
+        for &b in bytes {
+            buf.push(b);
+            lines.extend(drain_sse_lines(&mut buf));
+        }
+        assert!(buf.is_empty());
+        assert_eq!(lines, vec!["data: {\"content\":\"Größe 🚀\"}", "data: [DONE]"]);
     }
 }

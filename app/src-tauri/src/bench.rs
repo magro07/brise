@@ -523,7 +523,7 @@ fn load_runs(bench: &str) -> Vec<Run> {
         .collect();
     runs.sort_by_key(|r| r.started);
     // Ein Lauf, der beim Beenden der App noch lief, ist abgebrochen.
-    let active = ACTIVE.lock().unwrap().as_ref().map(|r| r.id.clone());
+    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.id.clone());
     for r in &mut runs {
         if r.status == "running" && active.as_deref() != Some(r.id.as_str()) {
             r.status = "cancelled".into();
@@ -559,13 +559,13 @@ static CURRENT_SESSION: Mutex<Option<String>> = Mutex::new(None);
 
 #[tauri::command]
 pub fn bench_status() -> Option<Run> {
-    ACTIVE.lock().unwrap().clone()
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[tauri::command]
 pub async fn bench_cancel(app: AppHandle) -> CmdResult<()> {
     CANCEL.store(true, Ordering::SeqCst);
-    let sid = CURRENT_SESSION.lock().unwrap().clone();
+    let sid = CURRENT_SESSION.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(sid) = sid {
         let _ = crate::agent::cancel(app.clone(), app.state::<AgentState>(), sid).await;
     }
@@ -604,7 +604,7 @@ pub fn bench_run(app: AppHandle, id: String, tasks: Option<Vec<String>>, targets
         current: None,
     };
     {
-        let mut active = ACTIVE.lock().unwrap();
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         if active.is_some() {
             return Err("Es läuft schon ein Benchmark".into());
         }
@@ -622,7 +622,7 @@ pub fn bench_run(app: AppHandle, id: String, tasks: Option<Vec<String>>, targets
 
 fn update_active(app: &AppHandle, f: impl FnOnce(&mut Run)) {
     let snapshot = {
-        let mut active = ACTIVE.lock().unwrap();
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         let Some(run) = active.as_mut() else { return };
         f(run);
         run.clone()
@@ -632,7 +632,7 @@ fn update_active(app: &AppHandle, f: impl FnOnce(&mut Run)) {
 }
 
 async fn execute(app: &AppHandle, bench: Benchmark) {
-    let run_id = ACTIVE.lock().unwrap().as_ref().map(|r| r.id.clone()).unwrap_or_default();
+    let run_id = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.id.clone()).unwrap_or_default();
     // Aufgabe für Aufgabe, darin alle Ziele – so sieht man früh einen Vergleich.
     'outer: for task in &bench.tasks {
         for target in &bench.targets {
@@ -653,7 +653,7 @@ async fn execute(app: &AppHandle, bench: Benchmark) {
         r.status = if cancelled { "cancelled" } else { "done" }.into();
         r.finished = Some(now_ms());
     });
-    ACTIVE.lock().unwrap().take();
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).take();
     // Leere Arbeitsordner des Laufs aufräumen.
     let _ = std::fs::remove_dir(work_root().join(&run_id));
 }
@@ -899,7 +899,7 @@ struct SessionGuard {
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         with_live(|map| map.remove(&self.id));
-        let mut cur = CURRENT_SESSION.lock().unwrap();
+        let mut cur = CURRENT_SESSION.lock().unwrap_or_else(|e| e.into_inner());
         if cur.as_deref() == Some(self.id.as_str()) {
             *cur = None;
         }
@@ -930,7 +930,7 @@ async fn agent_turn(app: &AppHandle, task: &Task, target: &Target, work: &Path, 
     let setup = crate::agent::new_session(app.clone(), state.clone(), cwd.clone(), Some(false), Some(false), Some(target.backend.clone()), None, None).await?;
     let sid = setup["sessionId"].as_str().ok_or("Agent hat keine Session-ID geliefert")?.to_string();
     with_live(|map| map.insert(sid.clone(), Live::default()));
-    *CURRENT_SESSION.lock().unwrap() = Some(sid.clone());
+    *CURRENT_SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(sid.clone());
     let _guard = SessionGuard { id: sid.clone() };
 
     let outcome = drive(app, &sid, &setup, task, target, result).await;
