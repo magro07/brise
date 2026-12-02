@@ -3,7 +3,6 @@ import { AlertTriangle, CheckCircle2, Download, LogIn, RefreshCw, TerminalSquare
 import { api, type AuthStatus, type BackendInfo } from "../../lib/acp";
 import { useTerminalRequest } from "../../lib/backends";
 import { useStore } from "../../lib/store";
-import { useProviders } from "../../lib/providers";
 import { Button, Spinner, Switch, clsx } from "../ui";
 import { Card, Row } from "../settings/Settings";
 import { BackendBadge } from "./BackendPicker";
@@ -15,7 +14,6 @@ export function AgentsSettings() {
   const prefs = useStore((s) => s.prefs);
   const { setPrefs, refreshBackends } = useStore.getState();
   const [auth, setAuth] = useState<Record<string, AuthStatus | null>>({});
-  const providers = useProviders((s) => s.list);
 
   const probe = (id: string) =>
     (agents[id]?.caps.vibeExtensions ? Promise.resolve(agents[id].auth) : api.backendAuth(id))
@@ -24,7 +22,6 @@ export function AgentsSettings() {
 
   useEffect(() => {
     refreshBackends();
-    useProviders.getState().refresh();
   }, []);
   useEffect(() => {
     for (const b of backends) if (b.installed) probe(b.id);
@@ -84,25 +81,6 @@ export function AgentsSettings() {
               control={<Switch checked={prefs.enabledBackends.includes(b.id)} onChange={(v) => toggleEnabled(b.id, v)} />}
             />
           ))}
-      </Card>
-
-      <Card title="Modelle & API-Schlüssel für den Brise-Harness" description="Der eingebaute Brise-Harness nutzt direkt alle hier eingerichteten API-Anbieter sowie lokale Server (Ollama, LM Studio, vLLM, Unsloth Studio …).">
-        {providers.map((p) => (
-          <Row
-            key={p.id}
-            title={p.name}
-            description={p.hasKey ? (p.keySource === "vibe" ? "Schlüssel mit Vibe geteilt" : p.keySource === "env" ? "Schlüssel aus Umgebungsvariable" : "Schlüssel im Schlüsselbund") : p.keyOptional ? "lokal, ohne Schlüssel" : "kein Schlüssel"}
-            control={p.usable ? <CheckCircle2 className="h-4 w-4 text-ok" /> : <span className="text-[0.86em] text-muted">–</span>}
-          />
-        ))}
-        <div className="flex flex-wrap gap-2 px-4 py-2.5">
-          <Button size="sm" onClick={() => useStore.getState().setView("settings", "providers")}>
-            Anbieter & Schlüssel verwalten
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => useStore.getState().setView("settings", "connections")}>
-            Lokale & SSH-Server verbinden
-          </Button>
-        </div>
       </Card>
     </>
   );
@@ -209,6 +187,19 @@ function BackendRow({ backend: b, auth, connected, onChanged }: { backend: Backe
           <div className="mt-1.5 text-[0.84em]">
             {b.installed ? status : <span className="text-muted">{b.installBlocker ?? "nicht installiert"}</span>}
           </div>
+          {b.id === "brise" && (
+            <div className="mt-1 text-[0.82em] text-muted">
+              Cloud-APIs, Schlüssel und lokale Server richtest du unter{" "}
+              <button
+                type="button"
+                className="underline decoration-line-strong underline-offset-2 hover:text-fg"
+                onClick={() => useStore.getState().setView("settings", "connections")}
+              >
+                Einstellungen → Verbindungen
+              </button>{" "}
+              ein.
+            </div>
+          )}
           {b.id === "vibe" && plan && <div className="mt-1 text-[0.84em] text-fg-2">Plan: {plan} · Kosten schätzt Brise selbst (Nutzung & Budget)</div>}
           {b.id === "claude" && auth?.authenticated && /max|pro|abo/i.test(`${auth.label} ${auth.detail}`) && (
             <div className="mt-1 text-[0.84em] text-fg-2">Abo – die tatsächlichen Kosten kennt Brise nicht; die Nutzung zeigt Tokens und eine Schätzung.</div>

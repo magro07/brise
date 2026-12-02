@@ -27,6 +27,7 @@ mod mistral_proxy;
 mod thinking;
 mod model3d;
 mod models;
+mod network;
 mod orchestra;
 pub mod pack;
 mod plugins;
@@ -389,6 +390,12 @@ pub fn run() {
             connections::ssh_terminal_args,
             connections::local_scan_services,
             connections::local_probe_endpoint,
+            network::network_get_config,
+            network::network_save_config,
+            network::network_vpn_status,
+            network::network_test_proxy,
+            network::searxng_detect,
+            network::searxng_search,
             browser::browser_proxy_url,
             browser::browser_scan_ports,
             browser::browser_snapshot,

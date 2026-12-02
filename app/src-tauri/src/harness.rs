@@ -490,6 +490,19 @@ fn tool_definitions_for(allow_subagent: bool, read_only: bool) -> Vec<Value> {
             }
         }),
         json!({
+            "name": "web_search",
+            "description": "Sucht im Web über die konfigurierte SearXNG-Instanz (Einstellungen → Verbindungen → Proxy, VPN & SearXNG) nach aktuellen Informationen und Dokumentationen.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Suchbegriff" },
+                    "categories": { "type": "string", "description": "Optionale SearXNG-Kategorie (z. B. general, it, science, news)" },
+                    "max_results": { "type": "integer", "description": "Maximale Trefferzahl (Standard: 8)" }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
             "name": "web_fetch",
             "description": "Ruft eine HTTP(S)-Seite oder lokale API ab und liefert Titel und lesbaren Text.",
             "parameters": {
@@ -683,7 +696,7 @@ fn is_mutating_tool(name: &str) -> bool {
 fn tool_kind(name: &str) -> &'static str {
     match name {
         "read_file" | "list_dir" => "read",
-        "search_files" => "search",
+        "search_files" | "web_search" => "search",
         "write_file" | "edit_file" => "edit",
         "run_shell" | "ssh_exec" => "execute",
         "web_fetch" | "brise_browser_open" => "fetch",
@@ -712,6 +725,7 @@ fn tool_title(name: &str, args: &Value) -> String {
                 "Autonome Ausführung beenden".into()
             }
         }
+        "web_search" => format!("SearXNG-Suche: {}", args["query"].as_str().unwrap_or("")),
         "web_fetch" => format!("Abruf: {}", args["url"].as_str().unwrap_or("")),
         "brise_browser_open" => format!("Browser: {}", args["url"].as_str().unwrap_or("")),
         "brise_open_view" => format!("Ansicht öffnen: {}", args["view"].as_str().unwrap_or("")),
@@ -1015,6 +1029,31 @@ async fn execute_tool(
             let entries = args["entries"].as_array().cloned().unwrap_or_default();
             out.session_update(session_id, json!({ "sessionUpdate": "plan", "entries": entries }));
             ToolOutcome { text: format!("Plan aktualisiert ({} Einträge).", entries.len()), ok: true, diff: None }
+        }
+        "web_search" => {
+            let query = args["query"].as_str().unwrap_or("").trim();
+            let categories = args["categories"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let max_results = args["max_results"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
+            match crate::network::search_searxng(query, categories, max_results).await {
+                Ok(results) if results.is_empty() => ToolOutcome {
+                    text: format!("Keine SearXNG-Treffer für „{query}“."),
+                    ok: true,
+                    diff: None,
+                },
+                Ok(results) => {
+                    let lines: Vec<String> = results
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, r)| {
+                            let eng = if r.engine.is_empty() { String::new() } else { format!(" [{}]", r.engine) };
+                            let snip = if r.snippet.is_empty() { String::new() } else { format!("\n   {}", r.snippet) };
+                            format!("{}. {}{}\n   {}{}", i + 1, r.title, eng, r.url, snip)
+                        })
+                        .collect();
+                    ToolOutcome { text: lines.join("\n\n"), ok: true, diff: None }
+                }
+                Err(e) => ToolOutcome { text: e, ok: false, diff: None },
+            }
         }
         "web_fetch" => {
             let url = args["url"].as_str().unwrap_or("").trim().to_string();
@@ -1542,10 +1581,7 @@ async fn run_prompt_turn(state: HarnessState, session_id: String, prompt_blocks:
         return Err(format!("Kein API-Schlüssel für {} hinterlegt (Einstellungen → Anbieter & Schlüssel).", provider.name));
     }
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::network::build_http_client(180, provider.is_local())?;
     let system = build_system_prompt(&cwd, &mode);
     let mut total_in = 0u64;
     let mut total_out = 0u64;

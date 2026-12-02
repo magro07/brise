@@ -32,7 +32,13 @@ const join = (dir: string, rel: string) => `${dir.replace(/[\\/]+$/, "")}/${rel}
 export function useReferences(project: string, files: string[], exclude?: string, pack?: PackStatus | null): ComposerRef[] {
   const projects = useStore((s) => s.projects);
   const index = useStore((s) => s.index);
-  const sessions = useStore((s) => s.sessions);
+  // Nur Metadaten abonnieren, damit der Composer während des Token-Streamings nicht 100x/s neu rendert.
+  const sessionRefsKey = useStore((s) =>
+    Object.values(s.sessions)
+      .filter((x) => !x.readOnly && x.title && x.items.length > 0)
+      .map((x) => `${x.id}:${x.title}:${x.cwd}`)
+      .join("|"),
+  );
   const teams = useCollab((s) => s.teams);
   const designs = useDesign((s) => s.designs);
   const models = useModel((s) => s.models);
@@ -41,6 +47,7 @@ export function useReferences(project: string, files: string[], exclude?: string
     useModel.getState().init().catch(() => {});
   }, []);
   return useMemo(() => {
+    const sessions = useStore.getState().sessions;
     const out: ComposerRef[] = pack?.unlocked ? [{ kind: "pack", id: pack.skill ?? "", label: "Floorballheroes", detail: "WordPress-Seite floorballheroes.net" }] : [];
     const team = new Map<string, string>();
     for (const t of Object.values(teams)) for (const p of t.projects) team.set(p.name, t.name);
@@ -62,7 +69,7 @@ export function useReferences(project: string, files: string[], exclude?: string
     }
     for (const f of files) if (IMAGE_EXT.test(f)) out.push({ kind: "image", id: join(project, f), label: basename(f), detail: f });
     return out;
-  }, [projects, index, sessions, teams, designs, models, files, project, exclude, pack]);
+  }, [projects, index, sessionRefsKey, teams, designs, models, files, project, exclude, pack]);
 }
 
 /** Der Skill selbst, damit ihn auch laufende Sessions und andere Agenten ohne Dateizugriff haben. */

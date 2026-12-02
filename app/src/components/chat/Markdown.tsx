@@ -42,36 +42,41 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
   );
 }
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+const REMARK_PLUGINS = [remarkGfm];
+const REHYPE_PLUGINS = [[rehypeHighlight, { detect: false, ignoreMissing: true }] as [typeof rehypeHighlight, { detect: boolean; ignoreMissing: boolean }]];
+const EMPTY_PLUGINS: never[] = [];
+const MD_COMPONENTS = {
+  pre: ({ children }: { children?: ReactNode }) => {
+    const child = Array.isArray(children) ? children[0] : children;
+    const props = (child as { props?: { className?: string; children?: ReactNode } })?.props ?? {};
+    return <CodeBlock className={props.className}>{props.children}</CodeBlock>;
+  },
+  a: ({ href, children }: { href?: string; children?: ReactNode }) => (
+    <a
+      href={href}
+      onClick={(e) => {
+        e.preventDefault();
+        if (!href) return;
+        // Lokale und LAN-Seiten öffnen sich direkt im eingebauten Browser.
+        if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)([:/]|$)/i.test(href)) {
+          useStore.setState({ previewUrl: href, panel: "preview" });
+        } else {
+          openUrl(href);
+        }
+      }}
+    >
+      {children}
+    </a>
+  ),
+};
+
+export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
     <div className="prose-chat selectable">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
-        components={{
-          pre: ({ children }) => {
-            const child = Array.isArray(children) ? children[0] : children;
-            const props = (child as { props?: { className?: string; children?: ReactNode } })?.props ?? {};
-            return <CodeBlock className={props.className}>{props.children}</CodeBlock>;
-          },
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              onClick={(e) => {
-                e.preventDefault();
-                if (!href) return;
-                // Lokale und LAN-Seiten öffnen sich direkt im eingebauten Browser.
-                if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)([:/]|$)/i.test(href)) {
-                  useStore.setState({ previewUrl: href, panel: "preview" });
-                } else {
-                  openUrl(href);
-                }
-              }}
-            >
-              {children}
-            </a>
-          ),
-        }}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={streaming ? EMPTY_PLUGINS : REHYPE_PLUGINS}
+        components={MD_COMPONENTS}
       >
         {text}
       </ReactMarkdown>

@@ -8,7 +8,17 @@ export function TabBar({ index }: { index: number }) {
   const pane = useStore((s) => s.panes[index]);
   const panes = useStore((s) => s.panes.length);
   const focused = useStore((s) => s.focusedPane === index);
-  const sessions = useStore((s) => s.sessions);
+  // Nur Tab-Metadaten beobachten statt jeden Token-Chunk.
+  const tabMetaKey = useStore((s) =>
+    (s.panes[index]?.tabs ?? [])
+      .map((id) => {
+        const x = s.sessions[id];
+        return `${id}:${x?.title ?? ""}:${x?.running ? 1 : 0}:${x?.pending.length ?? 0}:${x?.backend ?? ""}`;
+      })
+      .join("|"),
+  );
+  void tabMetaKey;
+  const sessions = useStore.getState().sessions;
   const { openTab, closeTab, splitWith, newDraft, focusPane } = useStore.getState();
   if (!pane) return null;
 

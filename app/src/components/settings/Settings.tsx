@@ -49,6 +49,7 @@ import { SecretsCard } from "./SecretsSettings";
 import { OrchestraSettings } from "../orchestra/Orchestra";
 import { WorkmodelsSettings } from "../orchestra/WorkmodelsSettings";
 import { ConnectionsSettings } from "./ConnectionsSettings";
+import { NetworkPrivacySettings } from "./NetworkPrivacySettings";
 import { managedBy, sectionAccess, usePolicy } from "../../lib/policy";
 import { ProvidersSettings, NoProviderHint } from "./ProvidersSettings";
 import { ModelSelect } from "./ModelSelect";
@@ -57,8 +58,7 @@ import { CORTECS_DECISION, providersApi, refLabel, useProviders, type Purpose } 
 /** Einstellungsbereiche; IDs sind zugleich die Bereiche der Team-Richtlinien (policy.rs). */
 const SECTIONS = [
   { id: "general", label: "Allgemein", icon: Palette },
-  { id: "connections", label: "Verbindungen & SSH", icon: Server },
-  { id: "providers", label: "Anbieter & Schlüssel", icon: KeyRound },
+  { id: "connections", label: "Verbindungen", icon: Server },
   { id: "agents", label: "Agenten", icon: Boxes },
   { id: "models", label: "Modelle & Automatik", icon: Cpu },
   { id: "privacy", label: "Datenschutz & Sicherheit", icon: ShieldCheck },
@@ -70,6 +70,11 @@ const SECTIONS = [
 
 /** Unterseiten (Reiter) eines Bereichs. */
 const SUBS: Record<string, [string, string][]> = {
+  connections: [
+    ["", "Cloud-APIs"],
+    ["local", "Lokal & SSH"],
+    ["network", "Proxy, VPN & SearXNG"],
+  ],
   agents: [
     ["", "Übersicht"],
     ["vibe", "Vibe"],
@@ -83,6 +88,7 @@ const SUBS: Record<string, [string, string][]> = {
 
 /** Alte Bereichs-IDs (Links aus älteren Versionen, Befehle) → neuer Bereich/Reiter. */
 const LEGACY: Record<string, string> = {
+  providers: "connections",
   account: "agents/vibe",
   backends: "agents",
   cortecs: "privacy",
@@ -102,10 +108,12 @@ const SEARCH: { section: string; title: string; keywords?: string }[] = [
   { section: "general", title: "Benachrichtigungen" },
   { section: "general", title: "Einführung", keywords: "tour" },
   { section: "general", title: "Tastenkürzel", keywords: "shortcut" },
-  { section: "connections", title: "Lokale Verbindungen", keywords: "unsloth studio ollama lm studio vllm llama.cpp lokal lan port" },
-  { section: "connections", title: "SSH & Server", keywords: "ssh remote server worker tunnel gpu nvidia-smi config" },
-  { section: "providers", title: "Anbieter", keywords: "mistral anthropic openai gemini google cortecs schlüssel api-key key" },
-  { section: "providers", title: "OpenAI-kompatibel", keywords: "ollama lm studio vllm openrouter groq together azure lokal endpunkt base-url" },
+  { section: "connections", title: "Anbieter", keywords: "cloud-apis mistral anthropic openai gemini google cortecs openrouter schlüssel api-keys key" },
+  { section: "connections", title: "OpenAI-kompatibel", keywords: "cloud-apis openrouter groq together azure endpunkt base-url api-keys" },
+  { section: "connections/local", title: "Lokale Verbindungen", keywords: "lokale server unsloth studio ollama lm studio vllm llama.cpp lokal lan port" },
+  { section: "connections/local", title: "SSH & Server", keywords: "ssh remote server worker tunnel gpu nvidia-smi config" },
+  { section: "connections/network", title: "Proxy, VPN & Tor", keywords: "proxy vpn tor kill-switch socks5 http netzwerk privatsphäre" },
+  { section: "connections/network", title: "SearXNG & Websuche", keywords: "searxng websuche suchmaschine privat" },
   { section: "agents", title: "Coding-Agenten", keywords: "claude code codex gemini vibe anmelden login installieren konto abo" },
   { section: "agents", title: "Verhalten", keywords: "standard-agent start" },
   { section: "agents/vibe", title: "Vibe-Konto", keywords: "mistral plan anmelden abmelden konto" },
@@ -330,8 +338,16 @@ export function SettingsView() {
   const vibe = useStore((s) => !!s.agents.vibe);
   const effective = usePolicy((s) => s.effective);
   const [section, sub = ""] = (LEGACY[rawSection] ?? rawSection).split("/");
-  const sections = SECTIONS.filter((s) => sectionAccess(s.id, effective) !== "hidden" && (!prefs.simpleMode || ["general", "connections", "providers", "tools"].includes(s.id)));
-  const access = sectionAccess(section, effective);
+  const sections = SECTIONS.filter((s) => sectionAccess(s.id, effective) !== "hidden" && (!prefs.simpleMode || ["general", "connections", "tools"].includes(s.id)));
+  const accessRank = { hidden: 0, read: 1, edit: 2 } as const;
+  const connAccess = sectionAccess("connections", effective);
+  const provAccess = sectionAccess("providers", effective);
+  const access =
+    section === "connections" && sub === ""
+      ? accessRank[connAccess] <= accessRank[provAccess]
+        ? connAccess
+        : provAccess
+      : sectionAccess(section, effective);
 
   const reload = useCallback(async () => {
     try {
@@ -609,9 +625,9 @@ export function SettingsView() {
             </>
           )}
 
-          {section === "connections" && <ConnectionsSettings />}
-
-          {section === "providers" && <ProvidersSettings />}
+          {section === "connections" && sub === "" && <ProvidersSettings />}
+          {section === "connections" && sub === "local" && <ConnectionsSettings />}
+          {section === "connections" && sub === "network" && <NetworkPrivacySettings />}
 
           {section === "agents" && sub === "" && <AgentsSettings />}
 

@@ -61,7 +61,12 @@ export async function pickProject() {
 export function Sidebar() {
   const projects = useStore((s) => s.projects);
   const index = useStore((s) => s.index);
-  const sessions = useStore((s) => s.sessions);
+  // Nur Metadaten beobachten (nicht jeden gestreamten Token!), damit Hovern beim Streaming flüssig bleibt.
+  const sessionsMetaKey = useStore((s) =>
+    Object.values(s.sessions)
+      .map((x) => `${x.id}:${x.title ?? ""}:${x.running ? 1 : 0}:${x.pending.length}:${x.items.some((i) => i.type !== "notice") ? 1 : 0}:${x.backend}:${x.cwd}:${x.readOnly ? 1 : 0}`)
+      .join("|"),
+  );
   const activeProject = useStore((s) => s.activeProject);
   const activeSessionId = useStore((s) => s.activeSessionId);
   const view = useStore((s) => s.view);
@@ -76,6 +81,7 @@ export function Sidebar() {
 
   // Sessions je Projekt: Vibes Liste plus gerade erst angelegte, noch nicht gelistete.
   const byProject = useMemo(() => {
+    const sessions = useStore.getState().sessions;
     const map = new Map<string, { id: string; title: string; updatedAt?: string | null; backend?: string }[]>();
     const seen = new Set<string>(subs.map((s) => s.id));
     for (const s of Object.values(sessions)) {
@@ -99,7 +105,7 @@ export function Sidebar() {
     }
     for (const list of map.values()) list.sort(byRecency);
     return map;
-  }, [index, sessions, subs]);
+  }, [index, sessionsMetaKey, subs]);
 
   const recent = useMemo(() => {
     const all = [...byProject.values()].flat().sort(byRecency);
@@ -119,7 +125,7 @@ export function Sidebar() {
         title={s.title}
         backend={s.backend}
         active={s.id === activeSessionId && view === "chat"}
-        live={sessions[s.id]}
+        live={useStore.getState().sessions[s.id]}
         onClick={() => selectSession(s.id)}
         onSplit={() => useStore.getState().splitWith(s.id)}
         onRename={async () => {

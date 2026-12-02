@@ -129,6 +129,10 @@ pub fn spawn_with_env(
     // Weitere Anbieter in Vibe laufen über Brises Proxy, der den Schlüssel einsetzt;
     // Vibe weist sich dort nur mit diesem Sitzungs-Token aus.
     command.env(crate::providers::TOKEN_ENV, crate::providers::proxy_token());
+    // Konfigurierte Proxy-Einstellungen auch an gestartete Agenten weiterreichen.
+    for (k, v) in crate::network::proxy_env_vars() {
+        command.env(k, v);
+    }
     command
         .envs(env.iter().map(|(k, v)| (k, v)))
         .args(args)

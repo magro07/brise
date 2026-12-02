@@ -207,7 +207,13 @@ export function TodoVisual({ session, cwd }: { session?: Session; cwd: string })
   );
 
   const subs = useSubs(session?.id ?? "");
-  const liveSessions = useStore((s) => s.sessions);
+  const liveSessionsKey = useStore((s) =>
+    Object.values(s.sessions)
+      .map((x) => `${x.id}:${x.running ? 1 : 0}:${x.pending.length}`)
+      .join("|"),
+  );
+  void liveSessionsKey;
+  const liveSessions = useStore.getState().sessions;
   const activeGoal = useGoals((s) => (session ? s.active[session.id] : undefined));
 
   const agentTasks = useMemo<UnifiedTask[]>(

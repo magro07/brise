@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { ChevronRight, FolderTree, GitBranch, GitCompareArrows, Globe, ListChecks, MoreHorizontal, PanelLeftOpen, PanelRight, Server, Share2, SquarePlus, SquareTerminal, Trash2 } from "lucide-react";
 import { api, type GitStatus } from "../../lib/acp";
 import { useConnections } from "../../lib/connections";
@@ -12,7 +12,7 @@ import { WindowMenu } from "./WindowMenu";
 import { useCollab } from "../../lib/collab";
 import { CollabBadge } from "../collab/CollabBadge";
 
-export function Header({ session }: { session?: Session }) {
+export const Header = memo(function Header({ session }: { session?: Session }) {
   const project = useStore((s) => s.activeProject);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const terminalOpen = useStore((s) => s.terminalOpen);
@@ -20,9 +20,16 @@ export function Header({ session }: { session?: Session }) {
   const { set, togglePanel, deleteSession, newDraft, setView, renameSession } = useStore.getState();
   const cwd = session?.cwd ?? project;
 
-  const files = changedFiles(session);
-  const added = files.reduce((n, f) => n + f.added, 0);
-  const removed = files.reduce((n, f) => n + f.removed, 0);
+  // Diff-Statistik nur neu berechnen, wenn sich die Anzahl der Tool-Diffs ändert – nicht bei jedem Text-Token.
+  const diffSig = session?.items.reduce((n, i) => (i.type === "tool" ? n + i.diffs.length : n), 0) ?? 0;
+  const { files, added, removed } = useMemo(() => {
+    const list = changedFiles(session);
+    return {
+      files: list,
+      added: list.reduce((n, f) => n + f.added, 0),
+      removed: list.reduce((n, f) => n + f.removed, 0),
+    };
+  }, [session?.id, diffSig]);
 
   const sshCount = useConnections((s) => s.ssh.length);
   const activeTunnels = useConnections((s) => s.tunnels.filter((t) => t.running).length);
@@ -168,4 +175,4 @@ export function Header({ session }: { session?: Session }) {
       </div>
     </header>
   );
-}
+});

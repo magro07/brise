@@ -275,6 +275,20 @@ fn app_tools() -> Value {
             }
         },
         {
+            "name": "brise_web_search",
+            "description": "Sucht im Web über die in Brise konfigurierte SearXNG-Instanz (Einstellungen → Verbindungen → Proxy, VPN & SearXNG).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Suchanfrage" },
+                    "categories": { "type": "string", "description": "Optionale Kategorie (z. B. general, it, news)" },
+                    "max_results": { "type": "integer", "description": "Maximale Trefferzahl (Standard: 8)" }
+                },
+                "required": ["query"]
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
             "name": "brise_open_view",
             "description": "Öffnet automatisch eine passende Ansicht in Brise: `design` für UI-Entwürfe/Design-Vorschau, `3d` für 3D-Modelle, `swarm` für Swarm oder `chat` für Code.",
             "inputSchema": {
@@ -366,6 +380,26 @@ fn call_tool(name: &str, args: &Value) -> CmdResult<String> {
             map.insert("quickActions".into(), Value::Array(actions.clone()));
             write_settings(&map)?;
             Ok(format!("{} Schnellaktionen gespeichert.", actions.len()))
+        }
+        "brise_web_search" => {
+            let query = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("query fehlt")?.to_string();
+            let categories = args["categories"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let max_results = args["max_results"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+            let results = rt.block_on(crate::network::search_searxng(&query, categories.as_deref(), max_results))?;
+            if results.is_empty() {
+                return Ok(format!("Keine SearXNG-Treffer für „{query}“."));
+            }
+            let lines: Vec<String> = results
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let eng = if r.engine.is_empty() { String::new() } else { format!(" [{}]", r.engine) };
+                    let snip = if r.snippet.is_empty() { String::new() } else { format!("\n   {}", r.snippet) };
+                    format!("{}. {}{}\n   {}{}", i + 1, r.title, eng, r.url, snip)
+                })
+                .collect();
+            Ok(lines.join("\n\n"))
         }
         "brise_open_view" => {
             let view = args["view"].as_str().map(str::trim).unwrap_or("");

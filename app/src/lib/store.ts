@@ -856,6 +856,33 @@ let lastBrowserSeq = 0;
 let lastAutonomySeq = 0;
 let lastViewSeq = 0;
 
+// Streaming-Chunks bündeln (max. ~20 Flushes/s), damit Hovern & Scrollen beim
+// schnellen Token-Streaming auf 60 FPS bleiben statt 150x/s die ganze UI zu rendern.
+const pendingChunks = new Map<string, any[]>();
+let chunkTimer: number | null = null;
+
+function flushChunks(set: (fn: (st: State) => Partial<State>) => void) {
+  if (chunkTimer !== null) {
+    window.clearTimeout(chunkTimer);
+    chunkTimer = null;
+  }
+  if (!pendingChunks.size) return;
+  const batch = new Map(pendingChunks);
+  pendingChunks.clear();
+  set((st) => {
+    let changed = false;
+    const sessions = { ...st.sessions };
+    for (const [sid, list] of batch) {
+      let cur = sessions[sid];
+      if (!cur) continue;
+      for (const u of list) cur = applyUpdate(cur, u);
+      sessions[sid] = cur;
+      changed = true;
+    }
+    return changed ? { sessions } : {};
+  });
+}
+
 /** Backend der nächsten neuen Session. */
 export const draftBackendOf = (st: Pick<State, "draftBackend" | "prefs">) => st.draftBackend ?? st.prefs.defaultBackend;
 
@@ -1718,6 +1745,7 @@ export const useStore = create<State & Actions>((set, get) => {
           notice: (text, tone) => pushItem(sid, { type: "notice", id: uid(), text, tone }),
         });
         turnUsage = res.usage;
+        flushChunks(set);
         timing = perfFinish(sid);
         pushItem(sid, {
           type: "turn",
@@ -1737,6 +1765,7 @@ export const useStore = create<State & Actions>((set, get) => {
       } catch (e) {
         pushItem(sid, { type: "notice", id: uid(), text: String(e), tone: "error" });
       } finally {
+        flushChunks(set);
         patchSession(sid, (s) => ({ ...s, running: false, turnStarted: undefined }));
         timing ??= perfFinish(sid);
         reportTurn(sid, turnUsage, timing).then((r) => {
@@ -1812,6 +1841,23 @@ export const useStore = create<State & Actions>((set, get) => {
     onUpdate(sessionId, raw) {
       const update = friendlyMcpNotice(raw);
       if (muted.has(sessionId) || !update) return;
+      const isTextChunk =
+        update.sessionUpdate === "agent_message_chunk" ||
+        update.sessionUpdate === "agent_thought_chunk" ||
+        update.sessionUpdate === "user_message_chunk";
+      if (isTextChunk) {
+        const s = get().sessions[sessionId];
+        if (s?.running) perfEvent(sessionId, update);
+        const list = pendingChunks.get(sessionId);
+        if (list) list.push(update);
+        else pendingChunks.set(sessionId, [update]);
+        if (chunkTimer === null) {
+          chunkTimer = window.setTimeout(() => flushChunks(set), 50);
+        }
+        return;
+      }
+      // Vor strukturellen Updates (Tool-Aufrufe, Plan, Usage) gepufferte Chunks in exakter Reihenfolge schreiben.
+      if (pendingChunks.size) flushChunks(set);
       patchSession(sessionId, (s) => applyUpdate(s, update));
       // Design- und 3D-Arbeitsansichten passend automatisch öffnen, sobald entsprechende Werkzeuge laufen.
       if (update.sessionUpdate === "tool_call" && typeof update.title === "string") {

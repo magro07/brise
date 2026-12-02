@@ -155,7 +155,27 @@ async fn handle_proxy(mut stream: TcpStream, client: &reqwest::Client, token: &s
         write_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", b"Only http/https allowed").await;
         return Ok(());
     }
-    let resp = match client.get(&target).send().await {
+    let req_client = match crate::network::build_http_client(20, crate::network::is_local_url(&target)) {
+        Ok(c) => c,
+        Err(e) => {
+            let html = format!(
+                "<!doctype html><html><body style='font-family:system-ui;padding:24px;color:#444'><h3>Verbindung blockiert (Privatsphäre / Proxy)</h3><p>{}</p></body></html>",
+                e.replace('<', "&lt;")
+            );
+            write_response(&mut stream, "503 Service Unavailable", "text/html; charset=utf-8", html.as_bytes()).await;
+            return Ok(());
+        }
+    };
+    let _ = client;
+    let resp = match req_client
+        .get(&target)
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Brise/0.6 Chrome/130.0.0.0 Safari/537.36",
+        )
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             let html = format!(
@@ -352,7 +372,7 @@ pub async fn browser_snapshot(url: String) -> CmdResult<PageSnapshot> {
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err("Nur http:// und https:// werden unterstützt".into());
     }
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(12)).build().map_err(|e| e.to_string())?;
+    let client = crate::network::build_http_client(12, crate::network::is_local_url(trimmed))?;
     let resp = client.get(trimmed).send().await.map_err(|e| format!("Abruf fehlgeschlagen: {e}"))?;
     if resp.content_length().is_some_and(|len| len > 10 * 1024 * 1024) {
         return Err("Antwort zu groß (> 10 MB) für einen Seiten-Snapshot.".into());

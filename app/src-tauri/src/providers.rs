@@ -448,9 +448,10 @@ pub fn post(model_ref: &str, path: &str) -> CmdResult<(reqwest::RequestBuilder, 
     let (p, model) = split_ref(model_ref);
     let key = read_key(&p.id);
     if key.is_none() && !p.key_optional() {
-        return Err(format!("Kein Schlüssel für {} (Einstellungen → Anbieter & Schlüssel)", p.name));
+        return Err(format!("Kein Schlüssel für {} (Einstellungen → Verbindungen)", p.name));
     }
-    let rb = authorize(client().post(format!("{}/{path}", p.base_url.trim_end_matches('/'))), &p, key.as_deref());
+    let http = crate::network::build_http_client(60, p.is_local())?;
+    let rb = authorize(http.post(format!("{}/{path}", p.base_url.trim_end_matches('/'))), &p, key.as_deref());
     Ok((rb, p, model))
 }
 
@@ -510,13 +511,15 @@ async fn ask_with(p: &Provider, key: Option<&str>, model: &str, a: &Ask<'_>) -> 
     if p.kind == CORTECS {
         crate::cortecs::routing_fields(body.as_object_mut().expect("Objekt"));
     }
+    let http = crate::network::build_http_client(a.timeout, p.is_local())
+        .map_err(|message| CallError { status: None, message })?;
     let url = format!("{}/chat/completions", p.base_url.trim_end_matches('/'));
     let started = Instant::now();
     let mut fixes = 0;
     let (reply, took) = loop {
         let left = a.timeout.saturating_sub(started.elapsed().as_secs()).max(5);
         let attempt = Instant::now();
-        let resp = authorize(client().post(&url), p, key)
+        let resp = authorize(http.post(&url), p, key)
             .timeout(Duration::from_secs(left))
             .json(&body)
             .send()
@@ -594,8 +597,10 @@ async fn ask_anthropic(p: &Provider, key: Option<&str>, model: &str, a: &Ask<'_>
     } else if let Some(t) = a.temperature {
         body["temperature"] = json!(t);
     }
+    let http = crate::network::build_http_client(a.timeout, p.is_local())
+        .map_err(|message| CallError { status: None, message })?;
     let started = Instant::now();
-    let resp = authorize(client().post(format!("{}/messages", p.base_url.trim_end_matches('/'))), p, key)
+    let resp = authorize(http.post(format!("{}/messages", p.base_url.trim_end_matches('/'))), p, key)
         .timeout(Duration::from_secs(a.timeout))
         .json(&body)
         .send()
@@ -721,7 +726,8 @@ async fn list_models(p: &Provider, key: Option<&str>) -> Result<(u16, Vec<String
         let list = crate::cortecs::catalog().await?;
         return Ok((200, list.into_iter().filter(|m| m.zdr).map(|m| m.id).collect()));
     }
-    let resp = authorize(client().get(format!("{}/models", p.base_url.trim_end_matches('/'))), p, key)
+    let http = crate::network::build_http_client(20, p.is_local())?;
+    let resp = authorize(http.get(format!("{}/models", p.base_url.trim_end_matches('/'))), p, key)
         .timeout(Duration::from_secs(20))
         .send()
         .await
