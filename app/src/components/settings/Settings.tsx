@@ -18,6 +18,7 @@ import {
   Plug,
   RotateCcw,
   Search,
+  Server,
   ShieldCheck,
   Lock,
   SlidersHorizontal,
@@ -46,6 +47,8 @@ import { CortecsVibe, PrivacyView } from "./CortecsSettings";
 import { CollabSettings } from "../collab/CollabSettings";
 import { SecretsCard } from "./SecretsSettings";
 import { OrchestraSettings } from "../orchestra/Orchestra";
+import { WorkmodelsSettings } from "../orchestra/WorkmodelsSettings";
+import { ConnectionsSettings } from "./ConnectionsSettings";
 import { managedBy, sectionAccess, usePolicy } from "../../lib/policy";
 import { ProvidersSettings, NoProviderHint } from "./ProvidersSettings";
 import { ModelSelect } from "./ModelSelect";
@@ -54,6 +57,7 @@ import { CORTECS_DECISION, providersApi, refLabel, useProviders, type Purpose } 
 /** Einstellungsbereiche; IDs sind zugleich die Bereiche der Team-Richtlinien (policy.rs). */
 const SECTIONS = [
   { id: "general", label: "Allgemein", icon: Palette },
+  { id: "connections", label: "Verbindungen & SSH", icon: Server },
   { id: "providers", label: "Anbieter & Schlüssel", icon: KeyRound },
   { id: "agents", label: "Agenten", icon: Boxes },
   { id: "models", label: "Modelle & Automatik", icon: Cpu },
@@ -98,6 +102,8 @@ const SEARCH: { section: string; title: string; keywords?: string }[] = [
   { section: "general", title: "Benachrichtigungen" },
   { section: "general", title: "Einführung", keywords: "tour" },
   { section: "general", title: "Tastenkürzel", keywords: "shortcut" },
+  { section: "connections", title: "Lokale Verbindungen", keywords: "unsloth studio ollama lm studio vllm llama.cpp lokal lan port" },
+  { section: "connections", title: "SSH & Server", keywords: "ssh remote server worker tunnel gpu nvidia-smi config" },
   { section: "providers", title: "Anbieter", keywords: "mistral anthropic openai gemini google cortecs schlüssel api-key key" },
   { section: "providers", title: "OpenAI-kompatibel", keywords: "ollama lm studio vllm openrouter groq together azure lokal endpunkt base-url" },
   { section: "agents", title: "Coding-Agenten", keywords: "claude code codex gemini vibe anmelden login installieren konto abo" },
@@ -113,6 +119,8 @@ const SEARCH: { section: string; title: string; keywords?: string }[] = [
   { section: "models", title: "Modelle für Brises Funktionen", keywords: "task-modell einstufung entscheidungen vorschläge commit-nachricht richter benchmark" },
   { section: "models", title: "Spezialmodelle", keywords: "codestral fim vervollständigung ocr voxtral embeddings" },
   { section: "models", title: "Model Council", keywords: "council review fehlersuche schlussprüfung vorsitz tageslimit" },
+  { section: "models", title: "Orchestrator & Arbeitsmodelle", keywords: "orchestrator workmodel arbeitsmodell rollen reviewer researcher coder antigravity" },
+  { section: "models", title: "Autonomer Modus", keywords: "autonom autopilot goal runden selbstprüfung verifikation" },
   { section: "models", title: "Kurator und Arbeiter", keywords: "master-session untersessions pool eskalation budget" },
   { section: "privacy", title: "Freigaben", keywords: "berechtigungen yolo modus allowlist befehle" },
   { section: "privacy", title: "Sensible Daten", keywords: "dsgvo sensibilität prüfung" },
@@ -322,7 +330,7 @@ export function SettingsView() {
   const vibe = useStore((s) => !!s.agents.vibe);
   const effective = usePolicy((s) => s.effective);
   const [section, sub = ""] = (LEGACY[rawSection] ?? rawSection).split("/");
-  const sections = SECTIONS.filter((s) => sectionAccess(s.id, effective) !== "hidden" && (!prefs.simpleMode || ["general", "providers", "tools"].includes(s.id)));
+  const sections = SECTIONS.filter((s) => sectionAccess(s.id, effective) !== "hidden" && (!prefs.simpleMode || ["general", "connections", "providers", "tools"].includes(s.id)));
   const access = sectionAccess(section, effective);
 
   const reload = useCallback(async () => {
@@ -575,6 +583,17 @@ export function SettingsView() {
                   control={<Switch checked={prefs.notify} onChange={(v) => setPrefs({ notify: v })} />}
                 />
               </Card>
+              <Card title="Brise anpassen & modden">
+                <Row
+                  title="In-App Mod Studio"
+                  description="Passe Farben, CSS-Variablen, Schnellaktionen und eigene Mod-Profile direkt in der App oder per KI-Prompt an."
+                  control={
+                    <Button size="sm" variant="primary" onClick={() => setView("mod")}>
+                      <Wand2 className="h-3.5 w-3.5" /> Mod Studio öffnen
+                    </Button>
+                  }
+                />
+              </Card>
               <Card title="Einführung">
                 <Row
                   title="Tour durch Brise"
@@ -589,6 +608,8 @@ export function SettingsView() {
               <ShortcutsCard />
             </>
           )}
+
+          {section === "connections" && <ConnectionsSettings />}
 
           {section === "providers" && <ProvidersSettings />}
 
@@ -626,6 +647,36 @@ export function SettingsView() {
 
           {section === "models" && (
             <>
+              <WorkmodelsSettings />
+              <Card
+                title="Autonomer Modus"
+                description="Steuert, wie selbstständig Agenten im Autonom-Modus und bei /goal arbeiten."
+              >
+                <Row
+                  title="Autonom-Modus standardmäßig aktiv"
+                  description="Führt mehrstufige Aufgaben automatisch über mehrere Runden bis zur Verifikation durch."
+                  control={<Switch checked={!!prefs.autopilot} onChange={(autopilot) => setPrefs({ autopilot })} />}
+                />
+                <Row
+                  title="Maximale Runden je Ziel"
+                  description="Schutzgrenze für autonome Schleifen (/goal und Autonom-Modus)."
+                  control={
+                    <input
+                      type="number"
+                      min={2}
+                      max={40}
+                      value={prefs.goalMaxRounds ?? 15}
+                      onChange={(e) => setPrefs({ goalMaxRounds: Math.max(2, Math.min(40, Number(e.target.value) || 15)) })}
+                      className="h-8 w-[80px] rounded-lg border border-line bg-bg px-2 outline-none focus:border-accent"
+                    />
+                  }
+                />
+                <Row
+                  title="Automatische Selbstprüfung"
+                  description="Verlangt vor dem Abschluss eines Ziels eine kritische Verifikationsrunde (Tests, Build, Randfälle)."
+                  control={<Switch checked={prefs.goalAutoVerify ?? true} onChange={(goalAutoVerify) => setPrefs({ goalAutoVerify })} />}
+                />
+              </Card>
               <AutoModelCard />
               <TaskModelsCard />
               <SpecialModelsCard />

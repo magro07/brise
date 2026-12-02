@@ -26,6 +26,7 @@ const KEY_HELP: Record<string, string> = {
 export function ProvidersSettings() {
   const list = useProviders((s) => s.list);
   const refresh = useProviders((s) => s.refresh);
+  const setView = useStore((s) => s.setView);
   const [adding, setAdding] = useState<Template | null>(null);
   const [editing, setEditing] = useState<ProviderView | null>(null);
   useEffect(() => {
@@ -35,11 +36,20 @@ export function ProvidersSettings() {
   const custom = list.filter((p) => !p.builtin);
   return (
     <>
-      <p className="mb-5 text-[0.92em] text-fg-2">
+      <p className="mb-4 text-[0.92em] text-fg-2">
         Brise trifft eigene kleine Entscheidungen (Aufgaben einstufen, Vorschläge, Commit-Nachrichten, Council, Benchmarks, Prüfung auf sensible Daten).
         Welches Modell dabei arbeitet, wählst du unter <b>Modelle &amp; Automatik</b> – aus allen Anbietern, die hier einen Schlüssel haben. Schlüssel liegen nur im
         Schlüsselbund des Systems.
       </p>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-panel px-4 py-3 text-[0.9em]">
+        <div>
+          <div className="font-medium">Lokale Server &amp; SSH-Verbindungen (Ollama, Unsloth Studio, vLLM)</div>
+          <div className="text-[0.86em] text-muted">Automatische Erkennung lokaler Modell-Server und SSH-Tunnel mit Ein-Klick-Verbindung.</div>
+        </div>
+        <Button size="sm" variant="primary" onClick={() => setView("settings", "connections")}>
+          <Server className="h-3.5 w-3.5" /> Verbindungen öffnen
+        </Button>
+      </div>
       <Card title="Anbieter">
         {!list.length && (
           <div className="flex items-center gap-2 px-4 py-3.5 text-muted">

@@ -47,16 +47,34 @@ export function useMultiBackend(): boolean {
   });
 }
 
-/** Befehl, den das eingebaute Terminal in einem neuen Tab ausführen soll (z. B. eine Anmeldung). */
-export const useTerminalRequest = create<{ seq: number; command: string | null; run(command: string): void; take(): string | null }>((set, get) => ({
+export interface TerminalLaunch {
+  command?: string;
+  args?: string[];
+  title?: string;
+}
+
+/** Befehl, den das eingebaute Terminal in einem neuen Tab ausführen soll (z. B. Anmeldung oder SSH). */
+export const useTerminalRequest = create<{
+  seq: number;
+  command: string | null;
+  launch: TerminalLaunch | null;
+  run(command: string): void;
+  openExec(args: string[], title?: string): void;
+  take(): TerminalLaunch | null;
+}>((set, get) => ({
   seq: 0,
   command: null,
-  run: (command) => set((s) => ({ seq: s.seq + 1, command })),
+  launch: null,
+  run: (command) => set((s) => ({ seq: s.seq + 1, command, launch: { command, title: "Anmeldung" } })),
+  openExec: (args, title) => {
+    useStore.setState({ terminalOpen: true, view: "chat" });
+    set((s) => ({ seq: s.seq + 1, command: null, launch: { args, title: title ?? args[0] } }));
+  },
   // Genau einmal ausführen: Ein neu aufgebautes Terminal (Projekt-, Ansichts- oder
   // Bereichswechsel) darf eine alte Anmeldung nicht erneut starten.
   take: () => {
-    const { command } = get();
-    if (command) set({ command: null });
-    return command;
+    const { launch } = get();
+    if (launch) set({ command: null, launch: null });
+    return launch;
   },
 }));

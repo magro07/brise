@@ -264,7 +264,7 @@ export function Conversation({ session }: { session: Session }) {
                   return (
                     <div key={item.id} data-brise="user-message" className="flex flex-col items-end gap-1.5 fade-in">
                       {item.author && <span className="text-[0.76em] text-muted">{item.author}</span>}
-                      <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-fg px-4 py-2.5 text-bg selectable">{item.text}</div>
+                      <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl border border-line bg-user px-4 py-2.5 text-fg selectable">{item.text}</div>
                       {(item.routed || item.zdr) && (
                         <span className="inline-flex items-center gap-1 text-[0.76em] text-muted" title={item.routed?.reason}>
                           {item.routed && (

@@ -267,18 +267,22 @@ struct Prefs {
 }
 
 /// Eintrag im Arbeiter-Pool.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Worker {
     pub backend: String,
     pub model: String,
     /// 1 = günstig/schnell, 2 = mittel, 3 = stark.
     pub tier: u8,
+    /// Optional: SSH-Verbindungs-ID (connections.rs), über die dieser Arbeiter läuft.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 fn default_pool() -> Vec<Worker> {
-    [("vibe", "glm-5-3", 1), ("vibe", "mistral-medium-3.5", 2), ("vibe", "mistral-large-4", 3)]
+    [("vibe", "deepseek-v4-1-flash-1017", 1), ("vibe", "mistral-medium-3.5", 2), ("vibe", "mistral-large-4", 3)]
         .into_iter()
-        .map(|(b, m, t)| Worker { backend: b.into(), model: m.into(), tier: t })
+        .map(|(b, m, t)| Worker { backend: b.into(), model: m.into(), tier: t, connection: None })
         .collect()
 }
 
@@ -1166,7 +1170,7 @@ async fn reassign_session(caller: &str, args: &Value) -> CmdResult<String> {
             .ok_or_else(|| format!("Kein erlaubtes Modell für {backend} im Pool"))?,
         None => s.model.clone().ok_or("model fehlt")?,
     };
-    let w = Worker { tier: tier_of(&model), backend, model };
+    let w = Worker { tier: tier_of(&model), backend, model, connection: None };
     let thinking = str_arg(args, "thinking").or_else(|| s.thinking.clone()).unwrap_or_else(|| "medium".into());
     let budget = args["budget"].as_f64().filter(|b| *b > 0.0);
     let decision = Decision { by: "kurator".into(), action: "wechsel".into(), reason, ..Default::default() };
@@ -1785,7 +1789,7 @@ mod tests {
     }
 
     fn w(backend: &str, model: &str, tier: u8) -> Worker {
-        Worker { backend: backend.into(), model: model.into(), tier }
+        Worker { backend: backend.into(), model: model.into(), tier, connection: None }
     }
 
     #[test]

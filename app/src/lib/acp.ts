@@ -177,9 +177,19 @@ export const api = {
   git: (cwd: string, action: string, paths?: string[], arg?: string) => invoke<string>("git_run", { cwd, action, paths: paths ?? null, arg: arg ?? null }),
   gitLog: (cwd: string, limit = 30) => invoke<{ hash: string; author: string; date: string; subject: string }[]>("git_log", { cwd, limit }),
   gitBranches: (cwd: string) => invoke<string[]>("git_branches", { cwd }),
+  gitStashes: (cwd: string) => invoke<{ ref: string; message: string; date: string }[]>("git_stashes", { cwd }),
+  gitRemotes: (cwd: string) => invoke<{ name: string; url: string }[]>("git_remotes", { cwd }),
+  gitCommitDetail: (cwd: string, hash: string) =>
+    invoke<{ hash: string; author: string; date: string; subject: string; body: string; stat: string; diff: string; files: { status: string; path: string }[] }>(
+      "git_commit_detail",
+      { cwd, hash },
+    ),
+  gitWorktrees: (cwd: string) => invoke<{ path: string; branch: string | null; head: string; bare: boolean; locked: boolean }[]>("git_worktrees", { cwd }),
+  gitBranchDiffStat: (cwd: string, base?: string) =>
+    invoke<{ base: string; ahead: number; files: { path: string; added: number; removed: number }[] }>("git_branch_diff_stat", { cwd, base: base ?? null }),
   installGit: () => invoke<void>("install_git"),
   gitAvailable: () => invoke<boolean>("git_available"),
-  termOpen: (cwd: string, cols: number, rows: number) => invoke<number>("term_open", { cwd, cols, rows }),
+  termOpen: (cwd: string, cols: number, rows: number, command?: string[]) => invoke<number>("term_open", { cwd, cols, rows, command: command ?? null }),
   termWrite: (id: number, data: string) => invoke<void>("term_write", { id, data }),
   termResize: (id: number, cols: number, rows: number) => invoke<void>("term_resize", { id, cols, rows }),
   termClose: (id: number) => invoke<void>("term_close", { id }),

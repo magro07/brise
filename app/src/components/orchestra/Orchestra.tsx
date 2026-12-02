@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { ArrowUp, ChevronDown, Columns2, Crown, GitBranch, GitMerge, MoreHorizontal, Network, Plus, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
+import { useConnections } from "../../lib/connections";
 import { useStore, type Session } from "../../lib/store";
 import {
   LEVEL_LABEL,
@@ -430,6 +431,10 @@ function CuratorCard({ locked }: { locked: boolean }) {
   const setPrefs = useStore((s) => s.setPrefs);
   const project = useStore((s) => s.activeProject);
   const templates = useStore((s) => s.templates);
+  const ssh = useConnections((s) => s.ssh);
+  useEffect(() => {
+    void useConnections.getState().refresh();
+  }, []);
   const set = (patch: Partial<typeof prefs>) => setPrefs({ orchestra: { ...prefs, ...patch } });
   const workers = prefs.workers;
   const setWorker = (i: number, patch: Partial<(typeof workers)[number]>) => set({ workers: workers.map((w, n) => (n === i ? { ...w, ...patch } : w)) });
@@ -468,6 +473,20 @@ function CuratorCard({ locked }: { locked: boolean }) {
                 ))}
               </select>
               <input value={w.model} disabled={locked} list={`orch-models-${w.backend}`} onChange={(e) => setWorker(i, { model: e.target.value.trim() })} placeholder="Modell-Alias" className={clsx(input, "min-w-0 flex-1")} />
+              <select
+                value={w.connection ?? ""}
+                disabled={locked}
+                onChange={(e) => setWorker(i, { connection: e.target.value || undefined })}
+                className={clsx(input, "w-[130px]")}
+                title="Ausführungsort: Lokal oder SSH-Server"
+              >
+                <option value="">Lokal</option>
+                {ssh.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    SSH: {c.name}
+                  </option>
+                ))}
+              </select>
               <button className="text-muted hover:text-bad disabled:opacity-40" disabled={locked || workers.length <= 1} onClick={() => set({ workers: workers.filter((_, n) => n !== i) })} aria-label="Entfernen">
                 <Trash2 className="h-3.5 w-3.5" />
               </button>

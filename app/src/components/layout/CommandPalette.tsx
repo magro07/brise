@@ -2,9 +2,11 @@ import { ACTIONS, keysOf, showCombo } from "../../lib/shortcuts";
 import { Command } from "cmdk";
 import { shortcut } from "../../lib/platform";
 import * as Dialog from "@radix-ui/react-dialog";
-import { FolderOpen, FolderPlus, GraduationCap, Folder, LogIn, MessageSquare, Moon, PanelRight, Settings, SquarePen, Sun, Users } from "lucide-react";
+import { AppWindow, Blocks, Brain, FolderOpen, FolderPlus, GraduationCap, Folder, LayoutGrid, LogIn, MessageSquare, Moon, Network, PanelRight, Server, Settings, Sparkles, SquarePen, Sun, Users } from "lucide-react";
 import { useCollab } from "../../lib/collab";
 import { basename, useStore } from "../../lib/store";
+import { startOrchestratorSession } from "../../lib/workmodels";
+import { BUILTIN_LAYOUTS, useWindows, windowsApi } from "../../lib/windows";
 import { relativeTime } from "../../lib/format";
 import { pickProject } from "./Sidebar";
 import { PANEL_TABS } from "../panels/SidePanel";
@@ -61,6 +63,31 @@ export function CommandPalette() {
                 <Item icon={<SquarePen />} hint={shortcut("N")} onSelect={run(() => newDraft())}>
                   Neue Session
                 </Item>
+                {useStore.getState().activeProject && (
+                  <Item icon={<Brain />} onSelect={run(() => void startOrchestratorSession(useStore.getState().activeProject!))}>
+                    Neue Orchestrator-Session
+                  </Item>
+                )}
+                <Item icon={<Network />} onSelect={run(() => setView("swarm"))}>
+                  Swarm-Leitzentrale öffnen
+                </Item>
+                <Item icon={<Blocks />} onSelect={run(() => setView("plugins"))}>
+                  Plugin Store öffnen
+                </Item>
+                <Item icon={<Sparkles />} onSelect={run(() => setView("mod"))}>
+                  Mod Studio (Brise anpassen &amp; modden)
+                </Item>
+                <Item icon={<Server />} onSelect={run(() => setView("settings", "connections"))}>
+                  Verbindungen &amp; SSH …
+                </Item>
+                <Item icon={<AppWindow />} onSelect={run(() => void windowsApi.newWindow())}>
+                  Neues Brise-Fenster öffnen
+                </Item>
+                {BUILTIN_LAYOUTS.map((l) => (
+                  <Item key={l.id} value={`layout fenster ${l.name}`} icon={<LayoutGrid />} hint={l.description} onSelect={run(() => useWindows.getState().applyLayout(l))}>
+                    Layout: {l.name}
+                  </Item>
+                ))}
                 <Item icon={<FolderPlus />} onSelect={run(() => set({ newProjectOpen: true }))}>
                   Neues Projekt anlegen …
                 </Item>

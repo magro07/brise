@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { shortcut } from "../../lib/platform";
-import { AtSign, Bot, DatabaseZap, ExternalLink, FolderTree, Gauge, GitBranch, Globe, GitCompareArrows, History, ListChecks, Minimize2, RefreshCw, Search, X } from "lucide-react";
+import { AtSign, Bot, DatabaseZap, FolderTree, Gauge, GitBranch, Globe, GitCompareArrows, History, ListChecks, Minimize2, RefreshCw, Search, X } from "lucide-react";
 import { GitPanel } from "./GitPanel";
 import { FilesPanel } from "./FilesPanel";
+import { BrowserPanel } from "./BrowserPanel";
+import { TodoVisual } from "./TodoVisual";
 import { api, type IndexStatus, type SearchHit } from "../../lib/acp";
 import { relativeTime } from "../../lib/format";
 import { useStore, type PanelTab, type Session, type ToolItem } from "../../lib/store";
@@ -12,7 +13,6 @@ import { Button, IconButton, Ring, Spinner, clsx } from "../ui";
 import { Diff, diffStats } from "../chat/Diff";
 import { isSubagent } from "../chat/ToolCall";
 import { Markdown } from "../chat/Markdown";
-import { TaskList } from "../composer/Pinned";
 
 export const PANEL_TABS: { id: PanelTab; label: string; icon: typeof Gauge }[] = [
   { id: "changes", label: "Änderungen", icon: GitCompareArrows },
@@ -22,7 +22,7 @@ export const PANEL_TABS: { id: PanelTab; label: string; icon: typeof Gauge }[] =
   { id: "search", label: "Suche", icon: Search },
   { id: "git", label: "Git", icon: GitBranch },
   { id: "files", label: "Dateien", icon: FolderTree },
-  { id: "preview", label: "Vorschau", icon: Globe },
+  { id: "preview", label: "Browser", icon: Globe },
 ];
 
 export function changedFiles(session?: Session) {
@@ -49,20 +49,49 @@ export function SidePanel({ session }: { session?: Session }) {
   const panel = useStore((s) => s.panel);
   const set = useStore((s) => s.set);
   const project = useStore((s) => s.activeProject);
+  const [customWidth, setCustomWidth] = useState<number | null>(null);
   if (!panel) return null;
   const wide = panel === "files" || panel === "preview";
-  const tools = panel === "git" || panel === "files" || panel === "preview";
+  const tools = panel === "git" || panel === "files" || panel === "preview" || panel === "tasks";
+  const defaultWidth = wide ? Math.min(820, Math.round(window.innerWidth * 0.56)) : Math.min(430, Math.round(window.innerWidth * 0.36));
+  const width = customWidth ?? defaultWidth;
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+    const move = (ev: MouseEvent) => {
+      const next = Math.max(320, Math.min(Math.round(window.innerWidth * 0.72), startW + (startX - ev.clientX)));
+      setCustomWidth(next);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
   return (
-    <aside data-brise="side-panel" className={clsx("flex h-full shrink-0 flex-col border-l border-line bg-panel", wide ? "w-[min(900px,62vw)]" : "w-[min(420px,40vw)]")}>
-      <div className="flex h-12 items-center gap-1 border-b border-line px-2">
+    <aside
+      data-brise="side-panel"
+      style={{ width }}
+      className="relative flex h-full shrink-0 flex-col border-l border-line bg-panel"
+    >
+      <div
+        onMouseDown={startResize}
+        title="Breite ziehen"
+        className="absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize hover:bg-accent/30"
+      />
+      <div className="flex h-11 items-center gap-0.5 border-b border-line px-2">
         {PANEL_TABS.map((t) => (
           <button
             key={t.id}
             title={t.label}
             onClick={() => set({ panel: t.id })}
             className={clsx(
-              "flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[0.86em]",
-              panel === t.id ? "bg-active text-fg" : "text-muted hover:bg-hover hover:text-fg",
+              "flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[0.84em] transition-colors",
+              panel === t.id ? "bg-active font-medium text-fg" : "text-muted hover:bg-hover hover:text-fg",
             )}
           >
             <t.icon className="h-3.5 w-3.5 shrink-0" />
@@ -70,13 +99,15 @@ export function SidePanel({ session }: { session?: Session }) {
           </button>
         ))}
         <div className="flex-1" />
-        <IconButton label={`Panel schließen (${shortcut("J")})`} onClick={() => set({ panel: null })}>
+        <IconButton label={`Panel schließen (${shortcut("J")})`} size="sm" onClick={() => set({ panel: null })}>
           <X className="h-4 w-4" />
         </IconButton>
       </div>
       <div className={clsx("min-h-0 flex-1", tools ? "overflow-hidden" : "overflow-y-auto p-4")}>
         {panel === "preview" ? (
-          <PreviewPanel cwd={session?.cwd ?? project ?? ""} />
+          <BrowserPanel cwd={session?.cwd ?? project ?? ""} />
+        ) : panel === "tasks" && (session || project) ? (
+          <TodoVisual session={session} cwd={session?.cwd ?? project ?? ""} />
         ) : panel === "git" && project ? (
           <GitPanel cwd={session?.cwd ?? project} />
         ) : panel === "files" && project ? (
@@ -89,66 +120,11 @@ export function SidePanel({ session }: { session?: Session }) {
           <Changes session={session} />
         ) : panel === "context" ? (
           <Context session={session} />
-        ) : panel === "agents" ? (
-          <Agents session={session} />
         ) : (
-          <Tasks session={session} />
+          <Agents session={session} />
         )}
       </div>
     </aside>
-  );
-}
-
-/** Lokale Server, Websites und HTML-Dateien des Projekts in einem Rahmen. */
-function PreviewPanel({ cwd }: { cwd: string }) {
-  const target = useStore((s) => s.previewUrl);
-  const [draft, setDraft] = useState(target);
-  const [html, setHtml] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [reload, setReload] = useState(0);
-  const isFile = !!target && !/^[a-z]+:\/\//i.test(target) && /\.html?$/i.test(target);
-  const url = !target || isFile ? "" : /^[a-z]+:\/\//i.test(target) ? target : `${/^(localhost|127\.|\d+$)/.test(target) ? "http" : "https"}://${/^\d+$/.test(target) ? `localhost:${target}` : target}`;
-
-  useEffect(() => setDraft(target), [target]);
-  useEffect(() => {
-    setHtml(null);
-    setError("");
-    if (isFile) api.readFile(cwd, target).then(setHtml, (e) => setError(String(e)));
-  }, [target, cwd, reload]);
-
-  return (
-    <div className="flex h-full flex-col">
-      <form
-        className="flex items-center gap-1 border-b border-line p-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          useStore.setState({ previewUrl: draft.trim() });
-          setReload(reload + 1);
-        }}
-      >
-        <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="localhost:3000, example.com oder index.html" className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-elev px-2 outline-none focus:border-accent" />
-        <IconButton label="Neu laden" onClick={() => setReload(reload + 1)}>
-          <RefreshCw className="h-4 w-4" />
-        </IconButton>
-        {url && (
-          <IconButton label="Im Browser öffnen" onClick={() => void openUrl(url)}>
-            <ExternalLink className="h-4 w-4" />
-          </IconButton>
-        )}
-      </form>
-      {error ? (
-        <Empty text={error} />
-      ) : url ? (
-        <>
-          <iframe key={`${url}${reload}`} title="Vorschau" src={url} sandbox="allow-scripts allow-same-origin allow-forms allow-popups" className="min-h-0 flex-1 border-0 bg-white" />
-          <div className="border-t border-line px-3 py-1.5 text-[0.82em] text-muted">Bleibt die Seite leer, verbietet sie das Einbetten. Dann hilft „Im Browser öffnen“.</div>
-        </>
-      ) : html != null ? (
-        <iframe key={reload} title="Vorschau" srcDoc={html} sandbox="allow-scripts allow-forms allow-popups" className="min-h-0 flex-1 border-0 bg-white" />
-      ) : (
-        <Empty text="Gib oben eine Adresse oder eine HTML-Datei aus dem Projekt ein." />
-      )}
-    </div>
   );
 }
 
@@ -395,15 +371,6 @@ function Agents({ session }: { session: Session }) {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function Tasks({ session }: { session: Session }) {
-  if (!session.plan.length) return <Empty text="Der Agent legt bei mehrstufigen Aufgaben eine Aufgabenliste an. Sie erscheint hier und über dem Eingabefeld." />;
-  return (
-    <div className="overflow-hidden rounded-xl border border-line bg-elev">
-      <TaskList session={session} />
     </div>
   );
 }

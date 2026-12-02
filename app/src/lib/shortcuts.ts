@@ -67,10 +67,16 @@ export const ACTIONS: ShortcutAction[] = [
   { id: "voice", label: "Spracheingabe", group: "Eingabe", keys: ["mod+shift+m"], run: () => press('[aria-label="Spracheingabe"]') },
   { id: "attach", label: "Datei anhängen", group: "Eingabe", keys: ["mod+shift+a"], run: () => press('[aria-label="Dateien oder Bilder anhängen"]') },
   { id: "stop", label: "Antwort stoppen", group: "Eingabe", keys: ["mod+."], run: () => press('[aria-label^="Stopp"]') },
-  { id: "allow", label: "Freigabe erlauben", group: "Freigaben", keys: ["mod+shift+y"], run: () => pressText("Erlauben") },
-  { id: "deny", label: "Freigabe ablehnen", group: "Freigaben", keys: ["mod+shift+n"], run: () => pressText("Ablehnen") },
+  { id: "allow", label: "Freigabe erlauben", group: "Freigaben", keys: ["mod+shift+y"], run: () => { const el = document.querySelector<HTMLElement>('[data-brise-perm="allow"]'); if (el) el.click(); else pressText("Erlauben"); } },
+  { id: "deny", label: "Freigabe ablehnen", group: "Freigaben", keys: ["mod+shift+n"], run: () => { const el = document.querySelector<HTMLElement>('[data-brise-perm="reject"]'); if (el) el.click(); else pressText("Ablehnen"); } },
   ...[1, 2, 3, 4, 5].map((n) => ({ id: `tab${n}`, label: `Tab ${n}`, group: "Tabs", keys: [`mod+alt+${n}`], run: () => openTabAt(n - 1) })),
   { id: "changes", label: "Änderungen", group: "Panels", keys: ["mod+g c"], run: () => st().togglePanel("changes") },
+  { id: "browser", label: "Eingebauter Browser", group: "Panels", keys: ["mod+g b"], run: () => st().togglePanel("preview") },
+  { id: "todos", label: "ToDo-Visualisierung", group: "Panels", keys: ["mod+g t"], run: () => st().togglePanel("tasks") },
+  { id: "connections", label: "Verbindungen & SSH", group: "Allgemein", keys: ["mod+g s"], run: () => st().setView("settings", "connections") },
+  { id: "plugins", label: "Plugin Store", group: "Allgemein", keys: ["mod+g p"], run: () => st().setView("plugins") },
+  { id: "modstudio", label: "Mod Studio", group: "Allgemein", keys: ["mod+g m"], run: () => st().setView("mod") },
+  { id: "swarm", label: "Swarm-Leitzentrale", group: "Allgemein", keys: ["mod+g w"], run: () => st().setView("swarm") },
 ];
 
 export const keysOf = (a: ShortcutAction, custom: Record<string, string>) => (custom[a.id] ? [custom[a.id]] : a.keys);

@@ -5,8 +5,9 @@
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter};
 
@@ -17,11 +18,126 @@ type CmdResult<T> = Result<T, String>;
 fn custom_dir() -> PathBuf {
     data_dir().join("custom")
 }
+fn mods_dir() -> PathBuf {
+    custom_dir().join("mods")
+}
 fn settings_file() -> PathBuf {
     custom_dir().join("settings.json")
 }
 fn css_file() -> PathBuf {
     custom_dir().join("custom.css")
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn mod_slug(s: &str) -> String {
+    let out: String = s
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() { format!("mod-{}", now_ms() % 100_000) } else { trimmed.chars().take(40).collect() }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModProfile {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub css: String,
+    pub accent: Option<String>,
+    pub font_size: Option<u32>,
+    pub theme: Option<String>,
+    pub quick_actions: Vec<Value>,
+    pub updated_at: u64,
+}
+
+/// Schreibt eigenes CSS aus dem In-App Mod Studio direkt nach `custom/custom.css`.
+#[tauri::command]
+pub fn save_custom_css(css: String) -> CmdResult<()> {
+    std::fs::create_dir_all(custom_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(css_file(), css).map_err(|e| e.to_string())
+}
+
+/// Speichert benutzerdefinierte Schnellaktionen aus dem In-App Mod Studio.
+#[tauri::command]
+pub fn save_quick_actions(actions: Vec<Value>) -> CmdResult<()> {
+    let mut map = read_settings();
+    map.insert("quickActions".into(), Value::Array(actions));
+    write_settings(&map)
+}
+
+#[tauri::command]
+pub fn list_mod_profiles() -> Vec<ModProfile> {
+    let Ok(rd) = std::fs::read_dir(mods_dir()) else { return vec![] };
+    let mut list: Vec<ModProfile> = rd
+        .flatten()
+        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .filter_map(|b| serde_json::from_slice(&b).ok())
+        .collect();
+    list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    list
+}
+
+#[tauri::command]
+pub fn save_mod_profile(mut profile: ModProfile) -> CmdResult<ModProfile> {
+    profile.name = profile.name.trim().to_string();
+    if profile.name.is_empty() {
+        return Err("Name des Mod-Profils fehlt".into());
+    }
+    if profile.id.trim().is_empty() {
+        profile.id = mod_slug(&profile.name);
+    } else {
+        profile.id = mod_slug(&profile.id);
+    }
+    profile.updated_at = now_ms();
+    std::fs::create_dir_all(mods_dir()).map_err(|e| e.to_string())?;
+    let path = mods_dir().join(format!("{}.json", profile.id));
+    std::fs::write(&path, serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    Ok(profile)
+}
+
+#[tauri::command]
+pub fn apply_mod_profile(id: String) -> CmdResult<ModProfile> {
+    let safe_id = mod_slug(&id);
+    let path = mods_dir().join(format!("{safe_id}.json"));
+    let bytes = std::fs::read(&path).map_err(|_| "Mod-Profil nicht gefunden".to_string())?;
+    let profile: ModProfile = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    save_custom_css(profile.css.clone())?;
+    let mut map = read_settings();
+    if !profile.quick_actions.is_empty() {
+        map.insert("quickActions".into(), Value::Array(profile.quick_actions.clone()));
+    }
+    let overrides = map.entry("overrides").or_insert_with(|| json!({}));
+    if !overrides.is_object() {
+        *overrides = json!({});
+    }
+    if let Some(a) = &profile.accent {
+        overrides["accent"] = json!(a);
+    }
+    if let Some(fs) = profile.font_size {
+        overrides["fontSize"] = json!(fs);
+    }
+    if let Some(th) = &profile.theme {
+        overrides["theme"] = json!(th);
+    }
+    write_settings(&map)?;
+    Ok(profile)
+}
+
+#[tauri::command]
+pub fn delete_mod_profile(id: String) -> CmdResult<()> {
+    let safe_id = mod_slug(&id);
+    let path = mods_dir().join(format!("{safe_id}.json"));
+    if path.exists() {
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn read_settings() -> Map<String, Value> {
@@ -114,6 +230,8 @@ fn tools() -> Value {
         a.extend(crate::model3d::tools());
         a.extend(crate::orchestra::tools());
         a.extend(crate::computer::tools());
+        a.extend(crate::connections::tools());
+        a.extend(crate::browser::tools());
     }
     list
 }
@@ -177,7 +295,20 @@ fn call_tool(name: &str, args: &Value) -> CmdResult<String> {
     if let Some(result) = crate::orchestra::call_tool(name, args) {
         return result;
     }
+    if let Some(result) = crate::connections::call_tool(name, args) {
+        return result;
+    }
     match name {
+        "brise_browser_open" => {
+            let url = args["url"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("url fehlt")?;
+            let mut map = read_settings();
+            map.insert(
+                "browserOpen".into(),
+                json!({ "url": url, "seq": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }),
+            );
+            write_settings(&map)?;
+            Ok(format!("Im eingebauten Browser von Brise geöffnet: {url}"))
+        }
         "brise_get_settings" => {
             let custom = read_customization();
             Ok(serde_json::to_string_pretty(&custom).unwrap())
@@ -190,6 +321,9 @@ fn call_tool(name: &str, args: &Value) -> CmdResult<String> {
             crate::policy::check_section(pref_section(key))?;
             let mut map = read_settings();
             let overrides = map.entry("overrides").or_insert_with(|| json!({}));
+            if !overrides.is_object() {
+                *overrides = json!({});
+            }
             overrides[key] = args["value"].clone();
             write_settings(&map)?;
             Ok(format!("{key} gesetzt – Brise übernimmt es sofort."))
@@ -233,10 +367,11 @@ pub fn run_mcp_server() {
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "brise-app", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": format!(
-                    "Werkzeuge, mit denen du die Desktop-App Brise selbst anpasst, wenn der Nutzer das im Chat wünscht. {} {}{}",
+                    "Werkzeuge, mit denen du die Desktop-App Brise selbst anpasst, wenn der Nutzer das im Chat wünscht. {} {}{}{}",
                     crate::secrets::MCP_INSTRUCTIONS,
                     crate::model3d::MCP_INSTRUCTIONS,
-                    if crate::orchestra::tools().is_empty() { String::new() } else { format!(" {}", crate::orchestra::MCP_INSTRUCTIONS) }
+                    if crate::orchestra::tools().is_empty() { String::new() } else { format!(" {}", crate::orchestra::MCP_INSTRUCTIONS) },
+                    if crate::connections::tools().is_empty() { String::new() } else { format!(" {}", crate::connections::MCP_INSTRUCTIONS) }
                 ) + &if crate::computer::tools().is_empty() { String::new() } else { format!(" {}", crate::computer::MCP_INSTRUCTIONS) }
             }}),
             "ping" => json!({ "result": {} }),

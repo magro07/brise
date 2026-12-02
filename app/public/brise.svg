@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d1324"/>
+      <stop offset="52%" stop-color="#0f2547"/>
+      <stop offset="100%" stop-color="#0d4a5c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="76%" cy="22%" r="62%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#3b82f6" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0b1120" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="50%" stop-color="#7dd3fc" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="waveTop" x1="12" y1="22" x2="53" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bae6fd" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#67e8f9"/>
+    </linearGradient>
+    <linearGradient id="waveMid" x1="10" y1="34" x2="51" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.58"/>
+      <stop offset="48%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="waveBot" x1="15" y1="45" x2="43" y2="43" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.45"/>
+      <stop offset="60%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect width="64" height="64" rx="15" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" stroke="url(#rim)" stroke-width="1.5"/>
+  <!-- Aerodynamische Wind-Strömungen -->
+  <path d="M13 24.5C20.5 18.5 29.5 25.5 39 22.5C44.2 20.9 47.8 18.2 50.5 15.8" stroke="url(#waveTop)" stroke-width="4.4" stroke-linecap="round"/>
+  <path d="M11 34.5C20.5 28.5 30 37 41.5 33.2C45.5 31.9 48.2 30.2 50.2 28.6" stroke="url(#waveMid)" stroke-width="4.6" stroke-linecap="round"/>
+  <path d="M17 44.5C24 40.5 31.5 46.2 39.5 43.2C41.8 42.3 43.4 41.2 44.8 40.2" stroke="url(#waveBot)" stroke-width="4.0" stroke-linecap="round"/>
+  <!-- Präzisions-Impuls an der Spitze -->
+  <circle cx="51.2" cy="15.4" r="2.6" fill="#e0f2fe"/>
+  <circle cx="51.2" cy="15.4" r="4.6" fill="#38bdf8" fill-opacity="0.28"/>
+</svg>

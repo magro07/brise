@@ -89,10 +89,17 @@ impl Provider {
     /// Läuft auf diesem Rechner bzw. im lokalen Netz – kostet nichts, speichert nichts außer Haus.
     pub fn is_local(&self) -> bool {
         let rest = self.base_url.split("://").nth(1).unwrap_or("");
-        let host = rest.split(['/', ':']).next().unwrap_or("");
-        let host = if rest.starts_with('[') { rest.split(']').next().unwrap_or("").trim_start_matches('[') } else { host };
+        let rest = rest.rsplit('@').next().unwrap_or(rest);
+        let raw_host = if rest.starts_with('[') {
+            rest.split(']').next().unwrap_or("").trim_start_matches('[')
+        } else {
+            rest.split(['/', ':']).next().unwrap_or("")
+        };
+        let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
         host == "localhost"
             || host == "::1"
+            || host == "0.0.0.0"
+            || host == "host.docker.internal"
             || host.ends_with(".local")
             || host.starts_with("127.")
             || host.starts_with("10.")

@@ -12,7 +12,7 @@ import { Header } from "./components/layout/Header";
 import { CommandPalette } from "./components/layout/CommandPalette";
 import { Conversation } from "./components/chat/Conversation";
 import { Composer } from "./components/composer/Composer";
-import { PermissionPrompt, TaskStrip } from "./components/composer/Pinned";
+import { GoalStrip, PermissionPrompt, TaskStrip } from "./components/composer/Pinned";
 import { SidePanel } from "./components/panels/SidePanel";
 import { TerminalPanel } from "./components/tools/Terminal";
 import { SettingsView } from "./components/settings/Settings";
@@ -30,6 +30,10 @@ import { JoinDialog } from "./components/collab/JoinDialog";
 import { TeamDialog } from "./components/collab/TeamDialog";
 import { GuestPane } from "./components/collab/GuestComposer";
 import { DesignView } from "./components/design/DesignView";
+import { PluginStoreView } from "./components/plugins/PluginStore";
+import { ModStudioView } from "./components/modding/ModStudio";
+import { SwarmView } from "./components/swarm/SwarmView";
+import { useWindows } from "./lib/windows";
 import { NewWorkDialog } from "./components/workbench/parts";
 const ModelView = lazy(() => import("./components/model3d/ModelView").then((m) => ({ default: m.ModelView })));
 import { SecretPrompt } from "./components/secrets/SecretPrompt";
@@ -38,6 +42,7 @@ import { initOrchestra } from "./lib/orchestra";
 import { OrchStrip } from "./components/orchestra/Orchestra";
 import { initComputer } from "./lib/computer";
 import { initAutomations } from "./lib/automations";
+import { useConnections } from "./lib/connections";
 import { ComputerBanner } from "./components/computer/Computer";
 
 /** Backend-Events abonnieren und einmal mit Vibe verbinden. */
@@ -73,6 +78,7 @@ function useBackend() {
       if (running.length) await new Promise((done) => setTimeout(done, 1000));
     });
     s().connect(true);
+    void useConnections.getState().refresh();
     const stopCollab = initCollab();
     const stopSecrets = initSecrets();
     const stopPolicy = initPolicy();
@@ -145,6 +151,8 @@ function Workspace() {
   const phase = useStore((s) => s.phase);
   const prepare = useStore((s) => s.prepare);
   const panes = useStore((s) => s.panes);
+  const paneWeights = useWindows((s) => s.paneWeights);
+  const setPaneWeights = useWindows((s) => s.setPaneWeights);
 
   useEffect(() => {
     if (project && !session && phase === "ready") prepare(project);
@@ -185,9 +193,54 @@ function Workspace() {
           </div>
         )}
         <div className="flex min-h-0 flex-1">
-          {panes.map((_, i) => (
-            <PaneView key={i} index={i} project={project} last={i === panes.length - 1} />
-          ))}
+          {panes.map((_, i) => {
+            const weight = paneWeights.length === panes.length ? paneWeights[i] : 1;
+            return (
+              <div key={i} className="relative flex min-w-[260px] flex-col" style={{ flex: `${weight} 1 0%` }}>
+                <PaneView index={i} project={project} last={i === panes.length - 1} />
+                {i < panes.length - 1 && (
+                  <div
+                    title="Split-Breite ziehen (Doppelklick zum Angleichen)"
+                    onDoubleClick={() => useWindows.getState().equalizePanes()}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      const container = e.currentTarget.parentElement?.parentElement;
+                      if (!container) return;
+                      const totalW = container.getBoundingClientRect().width || 1;
+                      const startX = e.clientX;
+                      const base = paneWeights.length === panes.length ? [...paneWeights] : panes.map(() => 1);
+                      const sum = base.reduce((a, b) => a + b, 0);
+                      const prevSelect = document.body.style.userSelect;
+                      const prevCursor = document.body.style.cursor;
+                      document.body.style.userSelect = "none";
+                      document.body.style.cursor = "col-resize";
+                      const move = (ev: MouseEvent) => {
+                        const delta = ((ev.clientX - startX) / totalW) * sum;
+                        const next = [...base];
+                        const minW = 0.25 * (sum / panes.length);
+                        const totalPair = base[i] + base[i + 1];
+                        const clampedA = Math.min(totalPair - minW, Math.max(minW, base[i] + delta));
+                        next[i] = clampedA;
+                        next[i + 1] = Math.max(minW, totalPair - clampedA);
+                        setPaneWeights(next);
+                      };
+                      const up = () => {
+                        document.body.style.userSelect = prevSelect;
+                        document.body.style.cursor = prevCursor;
+                        window.removeEventListener("mousemove", move);
+                        window.removeEventListener("mouseup", up);
+                        window.removeEventListener("blur", up);
+                      };
+                      window.addEventListener("mousemove", move);
+                      window.addEventListener("mouseup", up);
+                      window.addEventListener("blur", up);
+                    }}
+                    className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize hover:bg-accent/35"
+                  />
+                )}
+              </div>
+            );
+          })}
         </div>
         <TerminalPanel cwd={session?.cwd ?? project} />
       </div>
@@ -212,12 +265,13 @@ function PaneView({ index, project, last }: { index: number; project: string; la
       {session ? <Conversation session={session} /> : <DraftHero project={project} />}
       <div className="mx-auto w-full max-w-[768px] px-4 pb-4">
         {index === 0 && <NewModelsBanner />}
+        {session && <GoalStrip session={session} />}
         {session && <TaskStrip session={session} />}
         {session && <OrchStrip session={session} />}
         {session?.guest ? (
           <GuestPane session={session} />
         ) : session && pending ? (
-          <PermissionPrompt session={session} pending={pending} />
+          <PermissionPrompt session={session} pending={pending} focused={focused} />
         ) : session && secretRequest ? (
           <SecretPrompt key={secretRequest.id} request={secretRequest} />
         ) : (
@@ -245,9 +299,15 @@ export default function App() {
           <div className="flex min-h-0 flex-1 gap-1.5 py-1.5 pr-1.5">
           <Rail />
           {sidebarOpen && <Sidebar />}
-          <main className="flex min-w-0 flex-1 overflow-hidden rounded-xl bg-bg shadow-soft">
+          <main className="flex min-w-0 flex-1 overflow-hidden rounded-xl border border-line bg-bg shadow-soft">
           {view === "settings" ? (
             <SettingsView />
+          ) : view === "swarm" ? (
+            <SwarmView />
+          ) : view === "plugins" ? (
+            <PluginStoreView />
+          ) : view === "mod" ? (
+            <ModStudioView />
           ) : view === "design" ? (
             <DesignView />
           ) : view === "3d" ? (

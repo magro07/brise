@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, CircleCheck, CircleDot, Circle, ListChecks, MonitorCog, ShieldAlert } from "lucide-react";
+import { ChevronDown, CircleCheck, CircleDot, Circle, ListChecks, MonitorCog, Pause, Play, ShieldAlert, Square, Target, X } from "lucide-react";
+import { useGoals } from "../../lib/goals";
 import { useStore, type PendingPermission, type Session, type ToolItem } from "../../lib/store";
 import { maskSecrets, short } from "../../lib/format";
 import { Button, Menu, MenuContent, MenuItem, MenuTrigger, clsx } from "../ui";
@@ -34,7 +35,7 @@ function scopeOf(o: PendingPermission["options"][number]) {
 }
 
 /** Freigabe-Abfrage direkt über dem Eingabefeld (wie in Claude Code). */
-export function PermissionPrompt({ session, pending }: { session: Session; pending: PendingPermission }) {
+export function PermissionPrompt({ session, pending, focused = true }: { session: Session; pending: PendingPermission; focused?: boolean }) {
   const answer = useStore((s) => s.answerPermission);
   const [menu, setMenu] = useState(false);
   const tool = session.items.find((i): i is ToolItem => i.type === "tool" && i.toolCallId === pending.toolCallId);
@@ -49,25 +50,28 @@ export function PermissionPrompt({ session, pending }: { session: Session; pendi
   const reject = options.find((o) => o.kind.startsWith("reject"));
   const allow = options.filter((o) => !o.kind.startsWith("reject"));
   const labelOf = (o: PendingPermission["options"][number]) => OPTION_LABEL[o.optionId] ?? NAME_LABEL[o.name] ?? o.name;
+  const primaryAllowId = allow[0]?.optionId;
+  const primaryRejectId = reject?.optionId;
 
-  // Enter und Esc beantworten die Abfrage, solange kein Menü offen ist und im Eingabefeld nichts getippt wird.
+  // Enter und Esc beantworten die Abfrage, solange kein Menü offen ist, dieser Bereich fokussiert ist und im Eingabefeld nichts getippt wird.
   useEffect(() => {
+    if (!focused) return;
     const onKey = (e: KeyboardEvent) => {
       if (menu || e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
-      const el = e.target as HTMLInputElement;
-      if (el.value || el.tagName === "BUTTON") return;
-      const option = e.key === "Enter" ? allow[0] : reject;
-      if (!option) return;
+      const el = e.target as HTMLInputElement | null;
+      if (el?.value || el?.tagName === "BUTTON") return;
+      const optionId = e.key === "Enter" ? primaryAllowId : primaryRejectId;
+      if (!optionId) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      answer(pending.key, option.optionId);
+      void answer(pending.key, optionId);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  });
+  }, [focused, menu, pending.key, primaryAllowId, primaryRejectId, answer]);
 
   return (
-    <div className="mb-2 rounded-3xl border border-line bg-elev px-5 py-4 shadow-pop fade-in">
+    <div className="mb-2 rounded-2xl border border-line bg-elev px-5 py-4 shadow-pop fade-in" data-brise="permission-prompt">
       <div className="flex items-center gap-2 text-[0.9em] text-muted">
         <Icon className="h-4 w-4 shrink-0" />
         <span>{tool?.kind === "execute" ? "Terminal" : verb || "Werkzeug"}</span>
@@ -82,14 +86,14 @@ export function PermissionPrompt({ session, pending }: { session: Session; pendi
       )}
       <div className="mt-3 flex items-center justify-end gap-2">
         {reject && (
-          <button className="flex h-8 items-center gap-2 rounded-full border border-line px-3 text-[0.9em] hover:bg-hover" onClick={() => answer(pending.key, reject.optionId)}>
+          <button data-brise-perm="reject" className="flex h-8 items-center gap-2 rounded-full border border-line px-3 text-[0.9em] hover:bg-hover" onClick={() => answer(pending.key, reject.optionId)}>
             {labelOf(reject)}
             <kbd className="rounded-md bg-hover px-1.5 font-sans text-[0.85em] text-muted">Esc</kbd>
           </button>
         )}
         {allow[0] && (
           <div className="flex h-8 items-center rounded-full bg-fg text-[0.9em] text-bg">
-            <button className="flex h-full items-center gap-2 rounded-l-full pl-3 pr-1.5" onClick={() => answer(pending.key, allow[0].optionId)}>
+            <button data-brise-perm="allow" className="flex h-full items-center gap-2 rounded-l-full pl-3 pr-1.5" onClick={() => answer(pending.key, allow[0].optionId)}>
               Einmal zulassen
               <kbd className="rounded-md bg-bg/15 px-1.5 font-sans text-[0.85em]">↵</kbd>
             </button>
@@ -188,6 +192,70 @@ export function TaskList({ session }: { session: Session }) {
           <span className={clsx(e.status === "completed" && "text-muted line-through", e.status === "in_progress" && "font-medium")}>{e.content}</span>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Fortschritts- und Steuerungsleiste für aktive autonome Ziele (/goal & Autonom-Modus). */
+export function GoalStrip({ session }: { session: Session }) {
+  const goal = useGoals((s) => s.active[session.id]);
+  const { pause, resume, stop, dismiss } = useGoals.getState();
+  if (!goal) return null;
+  const active = goal.status === "running" || goal.status === "verifying" || goal.status === "paused";
+  const pct = Math.min(100, Math.round((goal.round / Math.max(1, goal.maxRounds)) * 100));
+  return (
+    <div
+      data-brise="goal-strip"
+      className={clsx(
+        "mb-2 flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[0.85em] fade-in",
+        goal.status === "done"
+          ? "border-ok/40 bg-ok-soft/40"
+          : goal.status === "paused"
+            ? "border-warn/40 bg-warn-soft/40"
+            : "border-accent/40 bg-accent-soft/40",
+      )}
+    >
+      <Target className={clsx("h-3.5 w-3.5 shrink-0", goal.status === "done" ? "text-ok" : goal.status === "paused" ? "text-warn" : "text-accent")} />
+      <span className="font-medium">
+        {goal.status === "verifying"
+          ? "Selbstprüfung"
+          : goal.status === "paused"
+            ? "Pausiert"
+            : goal.status === "done"
+              ? "Ziel erreicht"
+              : goal.status === "stopped"
+                ? "Gestoppt"
+                : "Autonom"}
+      </span>
+      <span className="tabular-nums text-muted">
+        Runde {goal.round}/{goal.maxRounds}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-fg-2" title={goal.goal}>
+        · {goal.goal}
+      </span>
+      {active && (
+        <div className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-line sm:block">
+          <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${pct}%` }} />
+        </div>
+      )}
+      {goal.status === "paused" ? (
+        <button onClick={() => resume(session.id)} className="inline-flex h-6 items-center gap-1 rounded-md bg-elev px-2 text-[0.9em] hover:bg-hover" title="Fortsetzen">
+          <Play className="h-3 w-3" /> Weiter
+        </button>
+      ) : active ? (
+        <button onClick={() => pause(session.id)} className="inline-flex h-6 items-center gap-1 rounded-md bg-elev px-2 text-[0.9em] hover:bg-hover" title="Nach dieser Runde pausieren">
+          <Pause className="h-3 w-3" /> Pause
+        </button>
+      ) : null}
+      {active ? (
+        <button onClick={() => stop(session.id)} className="inline-flex h-6 items-center gap-1 rounded-md bg-bad-soft px-2 text-[0.9em] text-bad hover:opacity-85" title="Autonome Schleife stoppen">
+          <Square className="h-2.5 w-2.5 fill-current" /> Stopp
+        </button>
+      ) : (
+        <button onClick={() => dismiss(session.id)} className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg" aria-label="Hinweis schließen">
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
     </div>
   );
 }

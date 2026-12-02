@@ -197,16 +197,58 @@ function LoginStep() {
 export function DraftHero({ project }: { project: string }) {
   const send = useStore((s) => s.send);
   const quickActions = useStore((s) => s.quickActions);
+  const { togglePanel, setView } = useStore.getState();
   return (
     <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 pb-6">
-      <Logo size={44} />
-      <h1 className="mt-5 text-center text-[2em] font-normal tracking-tight">
-        Was sollen wir in <span className="underline decoration-dotted decoration-muted underline-offset-4">{basename(project)}</span> bauen?
+      <Logo size={40} />
+      <h1 className="mt-4 text-center text-[1.75em] font-medium tracking-tight">
+        Woran arbeiten wir in <span className="text-fg underline decoration-line-strong underline-offset-4">{basename(project)}</span>?
       </h1>
+      <p className="mt-1.5 text-center text-[0.9em] text-muted">
+        Stelle eine Aufgabe, nutze <code className="rounded border border-line bg-panel px-1.5 py-0.5 font-mono text-[0.88em]">/goal</code> für autonome Runden oder starte den Orchestrator.
+      </p>
+      <div className="mt-5 flex flex-wrap justify-center gap-1.5">
+        <button
+          onClick={() => setView("swarm")}
+          className="rounded-lg border border-line bg-panel px-3 py-1.5 text-[0.86em] text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+        >
+          Swarm starten
+        </button>
+        <button
+          onClick={() => togglePanel("preview")}
+          className="rounded-lg border border-line bg-panel px-3 py-1.5 text-[0.86em] text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+        >
+          Browser öffnen
+        </button>
+        <button
+          onClick={() => togglePanel("git")}
+          className="rounded-lg border border-line bg-panel px-3 py-1.5 text-[0.86em] text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+        >
+          Git &amp; Branches
+        </button>
+        <button
+          onClick={() => setView("settings", "connections")}
+          className="rounded-lg border border-line bg-panel px-3 py-1.5 text-[0.86em] text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+        >
+          SSH &amp; Lokal
+        </button>
+        <button
+          onClick={() => setView("plugins")}
+          className="rounded-lg border border-line bg-panel px-3 py-1.5 text-[0.86em] text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+        >
+          Plugin Store
+        </button>
+        <button
+          onClick={() => setView("mod")}
+          className="rounded-lg border border-line bg-panel px-3 py-1.5 text-[0.86em] text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+        >
+          Mod Studio
+        </button>
+      </div>
       {quickActions.length > 0 && (
-        <div className="mt-6 flex flex-wrap justify-center gap-1">
+        <div className="mt-4 flex flex-wrap justify-center gap-1.5">
           {quickActions.map((s, n) => (
-            <button key={n} onClick={() => send(s.prompt, [])} title={s.prompt} className="rounded-full px-3 py-1.5 text-fg-2 transition-colors hover:bg-hover hover:text-fg">
+            <button key={n} onClick={() => void send(s.prompt, [])} title={s.prompt} className="rounded-full border border-line bg-elev px-3 py-1 text-[0.86em] text-fg-2 transition-colors hover:bg-hover hover:text-fg">
               {s.title}
             </button>
           ))}

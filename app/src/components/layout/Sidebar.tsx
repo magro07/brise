@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { shortcut } from "../../lib/platform";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
+  Brain,
   Columns2,
   EyeOff,
   Folder,
@@ -12,6 +13,8 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   Plus,
+  Search,
+  Server,
   SquarePen,
   Trash2,
   Crown,
@@ -23,10 +26,13 @@ import {
   Palette,
   Box,
   Pencil,
+  X,
 } from "lucide-react";
 import { basename, byRecency, useStore, type Session } from "../../lib/store";
+import { useConnections } from "../../lib/connections";
+import { startOrchestratorSession } from "../../lib/workmodels";
 import { BackendBadge } from "../agents/BackendPicker";
-import { IconButton, Kbd, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Spinner, clsx } from "../ui";
+import { IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Spinner, clsx } from "../ui";
 import { askText, confirmAction } from "../../lib/dialogs";
 import { useCollab } from "../../lib/collab";
 import { isDesignPath } from "../../lib/design";
@@ -62,6 +68,9 @@ export function Sidebar() {
   const { newDraft, selectSession, removeProject, deleteSession, set } = useStore.getState();
   const [moreProjects, setMoreProjects] = useState(false);
   const [allInProject, setAllInProject] = useState(false);
+  const [filter, setFilter] = useState("");
+  const sshCount = useConnections((s) => s.ssh.length);
+  const tunnelCount = useConnections((s) => s.tunnels.filter((t) => t.running).length);
   // Untersessions stehen unter ihrer Master-Session, nicht im Projekt.
   const subs = useOrchestra((s) => s.book.subs);
 
@@ -92,9 +101,17 @@ export function Sidebar() {
     return map;
   }, [index, sessions, subs]);
 
-  const recent = useMemo(() => [...byProject.values()].flat().sort(byRecency), [byProject]);
+  const recent = useMemo(() => {
+    const all = [...byProject.values()].flat().sort(byRecency);
+    const q = filter.trim().toLowerCase();
+    return q ? all.filter((s) => s.title.toLowerCase().includes(q)) : all;
+  }, [byProject, filter]);
   // Das aktive Projekt bleibt sichtbar, auch wenn es hinter „Mehr anzeigen“ läge.
-  const shownProjects = moreProjects ? projects : [...new Set([...projects.slice(0, SHOWN_PROJECTS), ...(activeProject && projects.includes(activeProject) ? [activeProject] : [])])];
+  const shownProjects = (moreProjects ? projects : [...new Set([...projects.slice(0, SHOWN_PROJECTS), ...(activeProject && projects.includes(activeProject) ? [activeProject] : [])])]).filter((p) => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return true;
+    return basename(p).toLowerCase().includes(q) || (byProject.get(p) ?? []).some((s) => s.title.toLowerCase().includes(q));
+  });
   const row = (s: { id: string; title: string; backend?: string }) => (
     <div key={s.id}>
       <SessionRow
@@ -118,21 +135,34 @@ export function Sidebar() {
   );
 
   return (
-    <aside data-brise="sidebar" className="flex h-full w-[288px] shrink-0 flex-col overflow-hidden rounded-xl bg-bg shadow-soft">
-      <div className="flex h-12 items-center gap-1 px-4" data-tauri-drag-region>
-        <span className="flex-1 text-[1.1em] font-semibold tracking-tight">Brise</span>
-        <IconButton label={`Seitenleiste ausblenden (${shortcut("B")})`} onClick={() => set({ sidebarOpen: false })}>
-          <PanelLeftClose className="h-4 w-4" />
+    <aside data-brise="sidebar" className="flex h-full w-[268px] shrink-0 flex-col overflow-hidden rounded-xl border border-line bg-sidebar shadow-soft">
+      <div className="flex h-11 items-center gap-1 border-b border-line px-3" data-tauri-drag-region>
+        <span className="flex-1 text-[1.02em] font-semibold tracking-tight">Brise</span>
+        <IconButton label={`Neue Session (${shortcut("N")})`} size="sm" onClick={() => newDraft()}>
+          <SquarePen className="h-3.5 w-3.5" />
+        </IconButton>
+        <IconButton label={`Seitenleiste ausblenden (${shortcut("B")})`} size="sm" onClick={() => set({ sidebarOpen: false })}>
+          <PanelLeftClose className="h-3.5 w-3.5" />
         </IconButton>
       </div>
 
-      <div className="px-2">
-        <SideButton icon={<SquarePen className="h-4 w-4" />} onClick={() => newDraft()} hint={shortcut("N")}>
-          Neue Session
-        </SideButton>
-      </div>
-
       {view === "design" ? <DesignList /> : view === "3d" ? <ModelList /> : <>
+      <div className="px-2 pt-2">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
+          <input
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="Threads & Projekte filtern …"
+            className="h-7 w-full rounded-lg border border-line bg-bg pl-8 pr-7 text-[0.84em] outline-none placeholder:text-muted focus:border-accent"
+          />
+          {filter && (
+            <button onClick={() => setFilter("")} aria-label="Filter leeren" className="absolute right-2 top-1.5 text-muted hover:text-fg">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
       <TeamPanel />
 
       <nav className="mt-2 flex-1 overflow-y-auto px-2 pb-2">
@@ -183,6 +213,9 @@ export function Sidebar() {
                   <MenuItem icon={<Plus />} onSelect={() => newDraft(project)}>
                     Neue Session
                   </MenuItem>
+                  <MenuItem icon={<Brain />} onSelect={() => void startOrchestratorSession(project)}>
+                    Orchestrator-Session
+                  </MenuItem>
                   <MenuItem icon={<Crown />} onSelect={() => startCurator(project)}>
                     Neue Kurator-Session
                   </MenuItem>
@@ -218,9 +251,21 @@ export function Sidebar() {
           </button>
         )}
 
-        {recent.length > 0 && <div className="mt-3 flex h-8 items-center pl-2.5 text-muted">Letzte</div>}
+        {recent.length > 0 && <div className="mt-3 flex h-7 items-center pl-2.5 text-[0.76em] font-medium uppercase tracking-wide text-muted">Threads</div>}
         {recent.slice(0, SHOWN_RECENT).map(row)}
       </nav>
+      <div className="border-t border-line px-2 py-1.5">
+        <button
+          onClick={() => useStore.getState().setView("settings", "connections")}
+          className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-[0.82em] text-muted hover:bg-hover hover:text-fg"
+        >
+          <span className={clsx("h-1.5 w-1.5 rounded-full", tunnelCount > 0 || sshCount > 0 ? "bg-ok" : "bg-muted")} />
+          <Server className="h-3.5 w-3.5" />
+          <span className="min-w-0 flex-1 truncate text-left">
+            {tunnelCount > 0 ? `Lokal · ${tunnelCount} Tunnel aktiv` : sshCount > 0 ? `Lokal · ${sshCount} SSH-Server` : "Verbindungen & SSH"}
+          </span>
+        </button>
+      </div>
       </>}
     </aside>
   );
@@ -282,38 +327,6 @@ export function AccountMenu() {
           ))}
       </MenuContent>
     </Menu>
-  );
-}
-
-function SideButton({
-  icon,
-  children,
-  onClick,
-  hint,
-  active,
-}: {
-  icon: React.ReactNode;
-  children: React.ReactNode;
-  onClick: () => void;
-  hint?: string;
-  active?: boolean;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className={clsx(
-        "group flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-fg-2 hover:bg-hover hover:text-fg",
-        active && "bg-active text-fg",
-      )}
-    >
-      <span className="text-muted group-hover:text-fg">{icon}</span>
-      <span className="flex-1">{children}</span>
-      {hint && (
-        <span className="hidden group-hover:inline">
-          <Kbd>{hint}</Kbd>
-        </span>
-      )}
-    </button>
   );
 }
 

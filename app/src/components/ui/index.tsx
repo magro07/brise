@@ -162,21 +162,42 @@ export function Spinner({ className }: { className?: string }) {
 
 export function Logo({ size = 22 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden className="shrink-0">
+    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden className="shrink-0">
       <defs>
-        <linearGradient id="brise-g" x1="0" x2="1" y1="0" y2="1">
-          <stop offset="0" stopColor="#3d6ef0" />
-          <stop offset="1" stopColor="#18b6a4" />
+        <linearGradient id="brise-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0d1324" />
+          <stop offset="52%" stopColor="#0f2547" />
+          <stop offset="100%" stopColor="#0d4a5c" />
+        </linearGradient>
+        <radialGradient id="brise-glow" cx="76%" cy="22%" r="62%">
+          <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.42" />
+          <stop offset="55%" stopColor="#3b82f6" stopOpacity="0.12" />
+          <stop offset="100%" stopColor="#0b1120" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="brise-top" x1="12" y1="22" x2="53" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#bae6fd" stopOpacity="0.72" />
+          <stop offset="55%" stopColor="#ffffff" />
+          <stop offset="100%" stopColor="#67e8f9" />
+        </linearGradient>
+        <linearGradient id="brise-mid" x1="10" y1="34" x2="51" y2="31" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#93c5fd" stopOpacity="0.58" />
+          <stop offset="48%" stopColor="#f8fafc" />
+          <stop offset="100%" stopColor="#38bdf8" />
+        </linearGradient>
+        <linearGradient id="brise-bot" x1="15" y1="45" x2="43" y2="43" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#5eead4" stopOpacity="0.45" />
+          <stop offset="60%" stopColor="#e0f2fe" />
+          <stop offset="100%" stopColor="#2dd4bf" />
         </linearGradient>
       </defs>
-      <rect width="64" height="64" rx="15" fill="url(#brise-g)" />
-      <path
-        d="M14 24c10-6 20 6 30 0s8-4 8-4M12 34c12-6 22 6 34 0M16 44c8-4 16 4 24 0"
-        stroke="#fff"
-        strokeWidth="4.5"
-        fill="none"
-        strokeLinecap="round"
-      />
+      <rect width="64" height="64" rx="15" fill="url(#brise-bg)" />
+      <rect width="64" height="64" rx="15" fill="url(#brise-glow)" />
+      <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" stroke="#ffffff" strokeOpacity="0.2" strokeWidth="1.5" />
+      <path d="M13 24.5C20.5 18.5 29.5 25.5 39 22.5C44.2 20.9 47.8 18.2 50.5 15.8" stroke="url(#brise-top)" strokeWidth="4.4" strokeLinecap="round" />
+      <path d="M11 34.5C20.5 28.5 30 37 41.5 33.2C45.5 31.9 48.2 30.2 50.2 28.6" stroke="url(#brise-mid)" strokeWidth="4.6" strokeLinecap="round" />
+      <path d="M17 44.5C24 40.5 31.5 46.2 39.5 43.2C41.8 42.3 43.4 41.2 44.8 40.2" stroke="url(#brise-bot)" strokeWidth="4.0" strokeLinecap="round" />
+      <circle cx="51.2" cy="15.4" r="2.6" fill="#e0f2fe" />
+      <circle cx="51.2" cy="15.4" r="4.6" fill="#38bdf8" fillOpacity="0.28" />
     </svg>
   );
 }

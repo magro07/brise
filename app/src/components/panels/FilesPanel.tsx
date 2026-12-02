@@ -97,7 +97,7 @@ export function FilesPanel({ cwd }: { cwd: string }) {
               try {
                 await api.createPath(cwd, name.trim(), false);
                 reload();
-                openFile(name.trim());
+                openFile(name.trim(), false, cwd);
               } catch (e) {
                 showError(String(e));
               }
@@ -135,7 +135,7 @@ export function FilesPanel({ cwd }: { cwd: string }) {
               open={expanded}
               active={editor.active}
               toggle={(p) => setOpen((s) => (s.has(p) ? new Set([...s].filter((x) => x !== p)) : new Set([...s, p])))}
-              onOpen={(p) => openFile(p)}
+              onOpen={(p) => openFile(p, false, cwd)}
             />
           ))}
         </div>

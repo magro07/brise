@@ -112,13 +112,18 @@ export function TabBar({ index }: { index: number }) {
             label="Bereich schließen"
             size="sm"
             onClick={() => {
-              for (const t of [...pane.tabs]) closeTab(index, t);
-              if (useStore.getState().panes.length > 1 && useStore.getState().panes[index]?.tabs.length === 0) {
-                useStore.setState((s) => {
-                  const p = s.panes.filter((_, n) => n !== index);
-                  return { panes: p, focusedPane: Math.min(s.focusedPane, p.length - 1) };
-                });
-              }
+              useStore.setState((s) => {
+                if (s.panes.length <= 1) return {};
+                const next = s.panes.filter((_, n) => n !== index);
+                const focusedPane = Math.min(s.focusedPane, next.length - 1);
+                const active = next[focusedPane]?.active ?? null;
+                return {
+                  panes: next,
+                  focusedPane,
+                  activeSessionId: active,
+                  activeProject: (active && s.sessions[active]?.cwd) || s.activeProject,
+                };
+              });
             }}
           >
             <X className="h-3.5 w-3.5" />

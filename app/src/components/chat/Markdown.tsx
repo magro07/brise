@@ -60,9 +60,12 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
               onClick={(e) => {
                 e.preventDefault();
                 if (!href) return;
-                // Lokale Seiten öffnen sich in der Vorschau rechts.
-                if (/^https?:\/\/(localhost|127\.0\.0\.1)([:/]|$)/.test(href)) useStore.setState({ previewUrl: href, panel: "preview" });
-                else openUrl(href);
+                // Lokale und LAN-Seiten öffnen sich direkt im eingebauten Browser.
+                if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)([:/]|$)/i.test(href)) {
+                  useStore.setState({ previewUrl: href, panel: "preview" });
+                } else {
+                  openUrl(href);
+                }
               }}
             >
               {children}

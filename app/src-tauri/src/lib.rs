@@ -4,6 +4,8 @@ mod collab;
 mod assist;
 mod backends;
 mod bench;
+mod browser;
+mod connections;
 mod decision;
 mod git;
 mod computer;
@@ -26,9 +28,11 @@ mod model3d;
 mod models;
 mod orchestra;
 pub mod pack;
+mod plugins;
 mod skills;
 mod terminal;
 mod usage;
+mod windows;
 mod policy;
 mod profile;
 mod providers;
@@ -135,6 +139,7 @@ pub fn run() {
             collab::start(app.handle());
             orchestra::start(app.handle());
             computer::start(app.handle());
+            browser::start_proxy();
             if let Err(err) = policy::apply() {
                 eprintln!("Team-Richtlinie anwenden: {err}");
             }
@@ -223,6 +228,11 @@ pub fn run() {
             git::git_run,
             git::git_log,
             git::git_branches,
+            git::git_stashes,
+            git::git_remotes,
+            git::git_commit_detail,
+            git::git_worktrees,
+            git::git_branch_diff_stat,
             git::install_git,
             git::git_available,
             terminal::term_open,
@@ -249,6 +259,12 @@ pub fn run() {
             meter::meter_stop,
             customize::read_customization,
             customize::sync_prefs,
+            customize::save_custom_css,
+            customize::save_quick_actions,
+            customize::list_mod_profiles,
+            customize::save_mod_profile,
+            customize::apply_mod_profile,
+            customize::delete_mod_profile,
             usage::usage_turn,
             usage::usage_baseline,
             usage::usage_record,
@@ -356,6 +372,32 @@ pub fn run() {
             computer::cu_stop,
             computer::cu_request_access,
             computer::cu_prepare,
+            connections::ssh_list,
+            connections::ssh_save,
+            connections::ssh_delete,
+            connections::ssh_import_config,
+            connections::ssh_test,
+            connections::ssh_tunnel_start,
+            connections::ssh_tunnel_stop,
+            connections::ssh_tunnels_status,
+            connections::ssh_exec,
+            connections::ssh_terminal_args,
+            connections::local_scan_services,
+            connections::local_probe_endpoint,
+            browser::browser_proxy_url,
+            browser::browser_scan_ports,
+            browser::browser_snapshot,
+            plugins::plugins_catalog,
+            plugins::plugin_install,
+            plugins::plugin_install_custom,
+            plugins::plugin_toggle,
+            plugins::plugin_uninstall,
+            windows::window_info,
+            windows::window_new,
+            windows::window_set_always_on_top,
+            windows::window_toggle_fullscreen,
+            windows::window_toggle_maximize,
+            windows::window_center,
         ])
         .run(tauri::generate_context!())
         .expect("Brise konnte nicht gestartet werden");

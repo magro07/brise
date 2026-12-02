@@ -1,10 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { runGoal } from "../../lib/goals";
+import { launchSwarmFromPrompt } from "../../lib/swarm";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, AtSign, Box, FileText, Folder, Image, KeyRound, Globe, Lock, MessageSquare, Mic, Lightbulb, Palette, Paperclip, Plus, ShieldCheck, Target, Slash, Square, X, type LucideIcon } from "lucide-react";
+import { ArrowUp, AtSign, Bot, Box, FileText, Folder, Image, KeyRound, Globe, Lock, MessageSquare, Mic, Lightbulb, Palette, Paperclip, Plus, ShieldCheck, Target, Slash, Square, X, type LucideIcon } from "lucide-react";
 import { basename, isZdr, ultraNext, useStore, type Attachment, type Session, type SlashCommand } from "../../lib/store";
+import { buildOrchestratorBrief, useWorkmodels } from "../../lib/workmodels";
+import { OrchestratorPill } from "../orchestra/WorkmodelsSettings";
 import { cortecs, type SensitiveVerdict } from "../../lib/cortecs";
 import { SensitiveNotice } from "./SensitiveNotice";
 import { SecretCreate } from "../secrets/SecretPrompt";
@@ -125,6 +128,8 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
   const commands: SlashCommand[] = session?.commands.length ? session.commands : (templateCommands ?? []);
   const recording = useStore((s) => s.recording);
   const simple = useStore((s) => s.prefs.simpleMode);
+  const autopilot = useStore((s) => s.prefs.autopilot);
+  const setPrefs = useStore((s) => s.setPrefs);
   const localStt = useStore((s) => s.prefs.sttEngine === "local");
   const composerInsert = useStore((s) => s.composerInsert);
   const { startRecording, stopRecording, cancelRecording, set: setStore } = useStore.getState();
@@ -252,7 +257,11 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
     }
     if (slash) {
       const q = slash[1].toLowerCase();
-      return [{ name: "goal", description: "Ziel setzen: Der Agent arbeitet weiter, bis es erreicht ist" }, ...commands]
+      return [
+        { name: "goal", description: "Ziel setzen: Der Agent arbeitet autonom weiter, bis es geprüft erreicht ist" },
+        { name: "swarm", description: "Swarm starten: Parallele Worker-Agenten mit gemeinsamem Message-Board" },
+        ...commands,
+      ]
         .filter((c) => c.name.toLowerCase().includes(q))
         .slice(0, 8)
         .map((c) => ({ kind: "command", value: c.name, label: `/${c.name}`, detail: c.description ?? "" }));
@@ -313,13 +322,27 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
     const video = youtube ? await invoke<string>("youtube_context", { url: youtube }).catch(() => "") : "";
     // Wer Floorballheroes nur erwähnt, soll die Regeln genauso bekommen wie mit @.
     const site = pack?.unlocked && !picked.some((r) => r.kind === "pack") && /floorball[\s-]*heroes/i.test(`${t} ${project}`) ? packContext(pack.skill ?? "") : undefined;
-    const prefix = [resolved?.context, site, video].filter(Boolean).join("\n\n") || undefined;
+    const orchOn = useWorkmodels.getState().isActive(session?.id);
+    const orchBrief = orchOn ? buildOrchestratorBrief() : undefined;
+    const prefix = [resolved?.context, site, video, orchBrief].filter(Boolean).join("\n\n") || undefined;
+    const swarmGoal = /^\/swarm(?:\s+([\s\S]*))?$/.exec(t);
+    if (swarmGoal && !onSend) {
+      launchSwarmFromPrompt(swarmGoal[1]?.trim() || "Neuer Swarm", project);
+      return;
+    }
     const goal = /^\/goal\s+([\s\S]+)/.exec(t)?.[1];
-    // Ultra arbeitet wie ein Ziel weiter, bis der Agent es für erreicht hält.
-    const target = goal ?? (ultraNext(session) && !session?.running && !t.startsWith("/") ? t : undefined);
-    if (target && !onSend) void runGoal(target, (text, rule, sessionId) => send(text, all, { ...opts, prefix: [prefix, rule].filter(Boolean).join("\n\n"), sessionId }));
-    else if (onSend) onSend(t, all, { ...opts, prefix });
-    else send(t, all, { ...opts, prefix });
+    const autopilotOn = useStore.getState().prefs.autopilot;
+    // Autonom-Modus, Ultra oder explizites /goal arbeiten selbstständig weiter, bis das Ziel geprüft erreicht ist.
+    const target = goal ?? ((autopilotOn || ultraNext(session)) && !session?.running && !t.startsWith("/") ? t : undefined);
+    if (target && !onSend) {
+      void runGoal(target, (roundText, rule, sessionId, isFirst) =>
+        send(roundText, isFirst ? all : [], { ...opts, prefix: [isFirst ? prefix : orchBrief, rule].filter(Boolean).join("\n\n"), sessionId }),
+      );
+    } else if (onSend) {
+      onSend(t, all, { ...opts, prefix });
+    } else {
+      void send(t, all, { ...opts, prefix });
+    }
   };
 
   const unlockPack = async () => {
@@ -607,6 +630,21 @@ export function Composer({ session, project, focused = true, onSend, onCancel, o
             <>
               <BackendPicker session={session} />
               <ModePicker session={session} />
+              <OrchestratorPill session={session} />
+              <Tip label={autopilot ? "Autonom-Modus aktiv: arbeitet mehrstufig mit Selbstprüfung bis zum Ziel" : "Autonom-Modus einschalten (mehrstufige Goal-Schleife)"} side="top">
+                <button
+                  type="button"
+                  onClick={() => setPrefs({ autopilot: !autopilot })}
+                  aria-label="Autonom-Modus"
+                  className={clsx(
+                    "inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[0.84em] transition-colors",
+                    autopilot ? "bg-ok-soft font-medium text-ok" : "text-muted hover:bg-hover hover:text-fg",
+                  )}
+                >
+                  <Bot className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden @[600px]:inline">Autonom</span>
+                </button>
+              </Tip>
             </>
           )}
           {zdrActive && (

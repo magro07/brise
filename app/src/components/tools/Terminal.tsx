@@ -29,11 +29,29 @@ function theme() {
 }
 
 /** Ein Terminal-Tab: xterm.js an ein PTY im Backend gekoppelt. */
-function TermView({ cwd, visible, onExit, onTitle, command }: { cwd: string; visible: boolean; onExit: () => void; onTitle: (t: string) => void; command?: string }) {
+function TermView({
+  cwd,
+  visible,
+  onExit,
+  onTitle,
+  command,
+  args,
+}: {
+  cwd: string;
+  visible: boolean;
+  onExit: () => void;
+  onTitle: (t: string) => void;
+  command?: string;
+  args?: string[];
+}) {
   const box = useRef<HTMLDivElement>(null);
   const fit = useRef<FitAddon | null>(null);
   const term = useRef<XTerm | null>(null);
   const id = useRef<number | null>(null);
+  const onExitRef = useRef(onExit);
+  const onTitleRef = useRef(onTitle);
+  onExitRef.current = onExit;
+  onTitleRef.current = onTitle;
 
   useEffect(() => {
     const xterm = new XTerm({
@@ -54,18 +72,51 @@ function TermView({ cwd, visible, onExit, onTitle, command }: { cwd: string; vis
 
     let disposed = false;
     const unlisten: (() => void)[] = [];
+    // Vor termOpen abonnieren und erste Ausgaben zwischenspeichern, bis die ID feststeht.
+    const early = new Map<number, string[]>();
+    const earlyExit = new Set<number>();
     (async () => {
-      const termId = await api.termOpen(cwd, xterm.cols, xterm.rows);
-      if (disposed) return api.termClose(termId);
-      id.current = termId;
-      // Kurz warten, bis die Shell ihren Prompt geschrieben hat.
-      if (command) setTimeout(() => api.termWrite(termId, `${command}\r`), 400);
-      unlisten.push(await listen<{ id: number; data: string }>("term:data", (e) => e.payload.id === termId && xterm.write(e.payload.data)));
-      unlisten.push(await listen<{ id: number }>("term:exit", (e) => e.payload.id === termId && onExit()));
+      try {
+        unlisten.push(
+          await listen<{ id: number; data: string }>("term:data", (e) => {
+            if (disposed) return;
+            if (id.current == null) {
+              const list = early.get(e.payload.id) ?? [];
+              list.push(e.payload.data);
+              early.set(e.payload.id, list);
+            } else if (e.payload.id === id.current) {
+              xterm.write(e.payload.data);
+            }
+          }),
+        );
+        unlisten.push(
+          await listen<{ id: number }>("term:exit", (e) => {
+            if (disposed) return;
+            if (id.current == null) earlyExit.add(e.payload.id);
+            else if (e.payload.id === id.current) onExitRef.current();
+          }),
+        );
+        const termId = await api.termOpen(cwd, Math.max(2, xterm.cols), Math.max(2, xterm.rows), args);
+        if (disposed) return void api.termClose(termId);
+        id.current = termId;
+        const buffered = early.get(termId);
+        early.clear();
+        if (buffered) for (const chunk of buffered) xterm.write(chunk);
+        if (earlyExit.has(termId)) {
+          earlyExit.clear();
+          onExitRef.current();
+          return;
+        }
+        earlyExit.clear();
+        // Kurz warten, bis die Shell ihren Prompt geschrieben hat.
+        if (command) setTimeout(() => !disposed && id.current === termId && void api.termWrite(termId, `${command}\r`), 400);
+      } catch (e) {
+        if (!disposed) xterm.writeln(`\r\n[Terminal-Fehler: ${e}]`);
+      }
     })();
-    const input = xterm.onData((d) => id.current && api.termWrite(id.current, d));
-    const title = xterm.onTitleChange(onTitle);
-    const resize = xterm.onResize(({ cols, rows }) => id.current && api.termResize(id.current, cols, rows));
+    const input = xterm.onData((d) => id.current && void api.termWrite(id.current, d));
+    const title = xterm.onTitleChange((t) => onTitleRef.current(t));
+    const resize = xterm.onResize(({ cols, rows }) => id.current && void api.termResize(id.current, cols, rows));
     // Farben mitziehen, wenn das Theme wechselt.
     const observer = new MutationObserver(() => (xterm.options.theme = theme()));
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
@@ -77,10 +128,10 @@ function TermView({ cwd, visible, onExit, onTitle, command }: { cwd: string; vis
       title.dispose();
       resize.dispose();
       unlisten.forEach((f) => f());
-      if (id.current) api.termClose(id.current);
+      if (id.current) void api.termClose(id.current);
       xterm.dispose();
     };
-  }, [cwd]);
+  }, []);
 
   useEffect(() => {
     if (!visible) return;
@@ -103,7 +154,9 @@ function TermView({ cwd, visible, onExit, onTitle, command }: { cwd: string; vis
 interface Tab {
   key: number;
   title: string;
+  cwd: string;
   command?: string;
+  args?: string[];
 }
 
 let tabCounter = 0;
@@ -116,27 +169,36 @@ export function TerminalPanel({ cwd }: { cwd: string }) {
   const [active, setActive] = useState<number | null>(null);
   const [height, setHeight] = useState(280);
 
-  const add = (command?: string) => {
+  const add = (opts?: { command?: string; args?: string[]; title?: string }) => {
     const key = ++tabCounter;
-    setTabs((t) => [...t, { key, title: command ? "Anmeldung" : basename(cwd), command }]);
+    setTabs((t) => [
+      ...t,
+      {
+        key,
+        cwd,
+        title: opts?.title ?? (opts?.command ? "Anmeldung" : basename(cwd)),
+        command: opts?.command,
+        args: opts?.args,
+      },
+    ]);
     setActive(key);
   };
   const requestSeq = useTerminalRequest((s) => s.seq);
   useEffect(() => {
-    const command = useTerminalRequest.getState().take();
-    if (command) add(command);
+    const req = useTerminalRequest.getState().take();
+    if (req) add(req);
   }, [requestSeq]);
   const close = (key: number) => {
     setTabs((t) => {
       const rest = t.filter((x) => x.key !== key);
-      if (active === key) setActive(rest[rest.length - 1]?.key ?? null);
+      setActive((cur) => (cur === key ? (rest[rest.length - 1]?.key ?? null) : cur));
       if (!rest.length) set({ terminalOpen: false });
       return rest;
     });
   };
 
   useEffect(() => {
-    if (open && tabs.length === 0 && !useTerminalRequest.getState().command) add();
+    if (open && tabs.length === 0 && !useTerminalRequest.getState().launch) add();
   }, [open]);
 
   if (!tabs.length) return null;
@@ -145,6 +207,7 @@ export function TerminalPanel({ cwd }: { cwd: string }) {
       <div
         className="h-1 cursor-row-resize hover:bg-accent/40"
         onMouseDown={(e) => {
+          e.preventDefault();
           const startY = e.clientY;
           const startH = height;
           const move = (ev: MouseEvent) => setHeight(Math.min(700, Math.max(120, startH + startY - ev.clientY)));
@@ -163,7 +226,7 @@ export function TerminalPanel({ cwd }: { cwd: string }) {
             key={t.key}
             className={clsx("group flex h-6 items-center gap-1 rounded-md pl-2 pr-1 text-[0.82em]", active === t.key ? "bg-active text-fg" : "text-muted hover:bg-hover")}
           >
-            <button onClick={() => setActive(t.key)} className="max-w-[160px] truncate">
+            <button onClick={() => setActive(t.key)} className="max-w-[180px] truncate">
               {t.title}
             </button>
             <button className="opacity-0 hover:text-fg group-hover:opacity-100" onClick={() => close(t.key)} aria-label="Terminal schließen">
@@ -183,9 +246,10 @@ export function TerminalPanel({ cwd }: { cwd: string }) {
         {tabs.map((t) => (
           <TermView
             key={t.key}
-            cwd={cwd}
+            cwd={t.cwd}
             visible={open && active === t.key}
             command={t.command}
+            args={t.args}
             onExit={() => close(t.key)}
             onTitle={(title) => setTabs((all) => all.map((x) => (x.key === t.key ? { ...x, title: title || x.title } : x)))}
           />

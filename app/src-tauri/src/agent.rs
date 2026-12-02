@@ -73,11 +73,11 @@ async fn call_on(state: &AgentState, backend: &str, method: &str, params: Value)
 
 /// Backend einer Session; unbekannte Sessions gehören zu Vibe (wie bisher).
 fn session_backend(state: &AgentState, session_id: &str) -> String {
-    state.sessions.lock().unwrap().get(session_id).cloned().unwrap_or_else(|| DEFAULT_BACKEND.to_string())
+    state.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(session_id).cloned().unwrap_or_else(|| DEFAULT_BACKEND.to_string())
 }
 
 fn remember(state: &AgentState, session_id: &str, backend: &str) {
-    state.sessions.lock().unwrap().insert(session_id.to_string(), backend.to_string());
+    state.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(session_id.to_string(), backend.to_string());
 }
 
 /// Schlüssel eines weiteren Vibe-Accounts in `agents`.
@@ -141,7 +141,7 @@ async fn stop_backend(state: &AgentState, backend: &str) {
     for mut a in old {
         let _ = a.child.kill().await;
     }
-    state.permissions.lock().unwrap().retain(|_, (k, _, _, _)| k != backend && !k.starts_with(&prefix));
+    state.permissions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (k, _, _, _)| k != backend && !k.starts_with(&prefix));
 }
 
 /// Sucht `vibe-acp`. Aus dem Desktop gestartete Apps erben oft nicht den PATH
@@ -355,7 +355,7 @@ async fn pump(
                 if crate::bench::observe(sid, &params["update"]) {
                     continue;
                 }
-                if let Some(replay) = muted.lock().unwrap().get_mut(sid) {
+                if let Some(replay) = muted.lock().unwrap_or_else(|e| e.into_inner()).get_mut(sid) {
                     let update = &params["update"];
                     if update["sessionUpdate"] == "user_message_chunk" {
                         if !replay.in_user {
@@ -384,7 +384,7 @@ async fn pump(
                     }
                     let ui_key = format!("{key}:{generation}:{id}");
                     let session = params["sessionId"].as_str().unwrap_or_default().to_string();
-                    permissions.lock().unwrap().insert(ui_key.clone(), (key.clone(), session, conn.clone(), id));
+                    permissions.lock().unwrap_or_else(|e| e.into_inner()).insert(ui_key.clone(), (key.clone(), session, conn.clone(), id));
                     let _ = app.emit("acp:permission", json!({ "key": ui_key, "request": params, "backend": backend }));
                 }
                 "fs/read_text_file" => conn.respond(id, fs_read(&params)),
@@ -476,6 +476,7 @@ fn mcp_servers(cwd: &str, tag: &str, search: bool, rea: bool, parent: Option<&st
     let mut list: Vec<Value> = crate::customize::mcp_entry(cwd, tag, parent).into_iter().collect();
     list.extend(crate::council::mcp_entry(cwd));
     list.extend(crate::roblox::mcp_entry());
+    list.extend(crate::plugins::active_mcp_entries());
     if search {
         list.extend(crate::embeddings::mcp_entry(cwd));
     }
@@ -573,11 +574,11 @@ pub async fn switch_account(
     }
     let conn = account_connection(&app, &state, &account).await?;
     let servers = mcp_servers(&cwd, &format!("s:{session_id}"), search.unwrap_or(true), rea.unwrap_or(false), None);
-    state.muted.lock().unwrap().insert(session_id.clone(), Replay::default());
+    state.muted.lock().unwrap_or_else(|e| e.into_inner()).insert(session_id.clone(), Replay::default());
     let result = conn.request("session/load", json!({ "cwd": cwd, "sessionId": session_id, "mcpServers": servers })).await;
     // Nachzügler der Wiedergabe abwarten, bevor die Session wieder sichtbar wird.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let replay = state.muted.lock().unwrap().remove(&session_id).unwrap_or_default();
+    let replay = state.muted.lock().unwrap_or_else(|e| e.into_inner()).remove(&session_id).unwrap_or_default();
     result.map_err(|e| e.to_string())?;
     bind(&app, &session_id, &account);
     Ok(json!({ "id": account, "name": crate::accounts::name(&account), "lastUserText": replay.last_user }))

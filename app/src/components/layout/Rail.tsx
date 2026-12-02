@@ -1,4 +1,4 @@
-import { Box, House, Palette, Search, Settings } from "lucide-react";
+import { Blocks, Box, House, Network, Palette, Search, Server, Settings, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { shortcut } from "../../lib/platform";
 import { useStore } from "../../lib/store";
@@ -19,9 +19,10 @@ function RailButton({ label, active, onClick, children }: { label: string; activ
   );
 }
 
-/** Schmale Leiste ganz links: Bereiche, Suche, Einstellungen, Konto. */
+/** Schmale Leiste ganz links: Bereiche, Plugins, Verbindungen, Suche, Einstellungen, Konto. */
 export function Rail() {
   const view = useStore((s) => s.view);
+  const settingsSection = useStore((s) => s.settingsSection);
   const simple = useStore((s) => s.prefs.simpleMode);
   const { setView, set } = useStore.getState();
   return (
@@ -31,11 +32,23 @@ export function Rail() {
       </RailButton>
       {!simple && (
         <>
+          <RailButton label="Swarm (Parallele Agenten)" active={view === "swarm"} onClick={() => setView("swarm")}>
+            <Network className="h-[18px] w-[18px]" />
+          </RailButton>
           <RailButton label="Design" active={view === "design"} onClick={() => setView("design")}>
             <Palette className="h-[18px] w-[18px]" />
           </RailButton>
           <RailButton label="3D" active={view === "3d"} onClick={() => setView("3d")}>
             <Box className="h-[18px] w-[18px]" />
+          </RailButton>
+          <RailButton label="Plugin Store" active={view === "plugins"} onClick={() => setView("plugins")}>
+            <Blocks className="h-[18px] w-[18px]" />
+          </RailButton>
+          <RailButton label="Mod Studio (Brise modden)" active={view === "mod"} onClick={() => setView("mod")}>
+            <Sparkles className="h-[18px] w-[18px]" />
+          </RailButton>
+          <RailButton label="Verbindungen & SSH" active={view === "settings" && settingsSection === "connections"} onClick={() => setView("settings", "connections")}>
+            <Server className="h-[18px] w-[18px]" />
           </RailButton>
         </>
       )}
@@ -44,7 +57,11 @@ export function Rail() {
       </RailButton>
       <div className="flex-1" data-tauri-drag-region />
       <div data-tour="settings">
-        <RailButton label={`Einstellungen (${shortcut(",")})`} active={view === "settings"} onClick={() => setView(view === "settings" ? "chat" : "settings")}>
+        <RailButton
+          label={`Einstellungen (${shortcut(",")})`}
+          active={view === "settings" && settingsSection !== "connections"}
+          onClick={() => setView(view === "settings" && settingsSection !== "connections" ? "chat" : "settings", "general")}
+        >
           <Settings className="h-[18px] w-[18px]" />
         </RailButton>
       </div>

@@ -231,6 +231,12 @@ export interface Prefs {
   enabledBackends: string[];
   /** Master-Session (liest auch orchestra.rs über sync_prefs). */
   orchestra: OrchestraPrefs;
+  /** Autonomer Modus: führt mehrstufige Aufgaben als Goal-Schleife selbstständig zu Ende. */
+  autopilot: boolean;
+  /** Maximale Runden für autonome Ziele (/goal und Autonom-Modus). */
+  goalMaxRounds: number;
+  /** Automatische Abschlussprüfung (Tests/Build) vor Zielabschluss einfordern. */
+  goalAutoVerify: boolean;
 }
 
 export interface TaskModels {
@@ -256,7 +262,7 @@ export interface OrchestraPrefs {
   curatorBackend: string;
   curatorModel: string;
   /** Arbeiter-Pool: Stufe 1 günstig … 3 stark (liest orchestra.rs). */
-  workers: { backend: string; model: string; tier: number }[];
+  workers: { backend: string; model: string; tier: number; connection?: string }[];
   /** Höchstens so viele Eskalationen je Teilaufgabe. */
   maxEscalation: number;
   /** Budget je Master-Lauf in Euro, 0 = ohne. */
@@ -308,6 +314,7 @@ export const COUNCIL_DEFAULTS: CouncilPrefs = {
 
 export interface OpenFile {
   path: string;
+  cwd: string;
   content: string;
   saved: string;
   /** Vergleich mit dem letzten Commit anzeigen. */
@@ -357,7 +364,7 @@ interface State {
   activeProject: string | null;
   activeSessionId: string | null;
 
-  view: "chat" | "settings" | "design" | "3d";
+  view: "chat" | "settings" | "design" | "3d" | "plugins" | "mod" | "swarm";
   settingsSection: string;
   panel: PanelTab | null;
   sidebarOpen: boolean;
@@ -419,7 +426,7 @@ interface Actions {
   closeTab(pane: number, id: string): void;
   splitWith(id: string | null): void;
   applyCustomization(c: { settings: Record<string, any>; css: string }): void;
-  openFile(path: string, diff?: boolean): Promise<void>;
+  openFile(path: string, diff?: boolean, cwd?: string): Promise<void>;
   closeFile(path: string): void;
   saveFile(path: string): Promise<void>;
   onNotification(method: string, params: any): void;
@@ -442,7 +449,7 @@ interface Actions {
    *  `sessionId`/`author`: Prompt in einer bestimmten Session (Gast, Master-Session).
    *  `keepModel`: fest gewähltes Modell behalten (keine Auto-Modellwahl). */
   /** `prefix`: Kontext nur für den Agenten (Referenzen, Design-/3D-Hinweise), erscheint nicht im Verlauf. */
-  send(text: string, attachments: Attachment[], opts?: { zdr?: boolean; sessionId?: string; author?: string; keepModel?: boolean; prefix?: string }): Promise<void>;
+  send(text: string, attachments: Attachment[], opts?: { zdr?: boolean; sessionId?: string; author?: string; keepModel?: boolean; prefix?: string }): Promise<string | null>;
   refreshCortecs(): Promise<void>;
   cancel(): Promise<void>;
   answerPermission(key: string, optionId: string | null): Promise<void>;
@@ -771,6 +778,9 @@ const initialPrefs: Prefs = {
   defaultBackend: "vibe",
   enabledBackends: ["vibe"],
   orchestra: ORCHESTRA_DEFAULTS,
+  autopilot: false,
+  goalMaxRounds: 15,
+  goalAutoVerify: true,
   taskModels: { decide: "", helper: "", sensitivity: "", judge: "" },
   ...load<Partial<Prefs>>("prefs", {}),
 };
@@ -846,6 +856,7 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
 /** Generation je Backend – ein altes `acp:closed` beendet keine neue Verbindung. */
 const generations: Record<string, number> = {};
 let connecting = false;
+let lastBrowserSeq = 0;
 
 /** Backend der nächsten neuen Session. */
 export const draftBackendOf = (st: Pick<State, "draftBackend" | "prefs">) => st.draftBackend ?? st.prefs.defaultBackend;
@@ -965,10 +976,11 @@ export const useStore = create<State & Actions>((set, get) => {
     terminalOpen: false,
     editor: { files: [], active: null },
 
-    async openFile(path, diff) {
-      const cwd = get().activeProject;
+    async openFile(path, diff, explicitCwd) {
+      const active = get().activeSessionId ? get().sessions[get().activeSessionId!] : undefined;
+      const cwd = explicitCwd ?? active?.cwd ?? get().activeProject;
       if (!cwd) return;
-      const open = get().editor.files.find((f) => f.path === path);
+      const open = get().editor.files.find((f) => f.path === path && f.cwd === cwd);
       if (open && !diff) {
         set((s) => ({ editor: { ...s.editor, active: path }, panel: "files", sidebarOpen: window.innerWidth >= 1400 && s.sidebarOpen }));
         return;
@@ -982,7 +994,7 @@ export const useStore = create<State & Actions>((set, get) => {
           sidebarOpen: window.innerWidth >= 1400 && s.sidebarOpen,
           editor: {
             active: path,
-            files: [...s.editor.files.filter((f) => f.path !== path), { path, content, saved: content, diff: head }],
+            files: [...s.editor.files.filter((f) => f.path !== path), { path, cwd, content, saved: content, diff: head }],
           },
         }));
       } catch (e) {
@@ -998,8 +1010,8 @@ export const useStore = create<State & Actions>((set, get) => {
     },
 
     async saveFile(path) {
-      const cwd = get().activeProject;
       const file = get().editor.files.find((f) => f.path === path);
+      const cwd = file?.cwd ?? get().activeProject;
       if (!cwd || !file) return;
       await api.writeFile(cwd, path, file.content);
       set((s) => ({ editor: { ...s.editor, files: s.editor.files.map((f) => (f.path === path ? { ...f, saved: f.content } : f)) } }));
@@ -1208,6 +1220,11 @@ export const useStore = create<State & Actions>((set, get) => {
     applyCustomization(c) {
       applyCss(c.css ?? "");
       set({ quickActions: Array.isArray(c.settings?.quickActions) ? c.settings.quickActions : [] });
+      const browser = c.settings?.browserOpen as { url?: string; seq?: number } | undefined;
+      if (browser?.url && browser.seq && browser.seq !== lastBrowserSeq) {
+        lastBrowserSeq = browser.seq;
+        set({ previewUrl: browser.url, panel: "preview" });
+      }
       const overrides = c.settings?.overrides;
       if (overrides && typeof overrides === "object" && Object.keys(overrides).length) {
         get().setPrefs(overrides as Partial<Prefs>);
@@ -1411,14 +1428,36 @@ export const useStore = create<State & Actions>((set, get) => {
     async deleteSession(id) {
       await api.deleteSession(id);
       forgetSub(id);
+      delete signals[id];
+      stamps.delete(id);
+      briefed.delete(id);
+      const titles = { ...get().prefs.sessionTitles };
+      if (id in titles) {
+        delete titles[id];
+        get().setPrefs({ sessionTitles: titles });
+      }
       set((s) => {
         const sessions = { ...s.sessions };
         delete sessions[id];
+        let panes = s.panes.map((p) => {
+          const idx = p.tabs.indexOf(id);
+          const tabs = p.tabs.filter((t) => t !== id);
+          const active = p.active === id ? (tabs[Math.max(0, idx - 1)] ?? null) : p.active;
+          return { tabs, active };
+        });
+        if (panes.length > 1) {
+          const nonEmpty = panes.filter((p) => p.tabs.length > 0);
+          panes = nonEmpty.length ? nonEmpty : [{ tabs: [], active: null }];
+        }
+        const focusedPane = Math.min(s.focusedPane, panes.length - 1);
+        const activeSessionId = panes[focusedPane]?.active ?? null;
         return {
           sessions,
           index: s.index.filter((x) => x.sessionId !== id),
-          activeSessionId: s.activeSessionId === id ? null : s.activeSessionId,
-          panes: s.panes.map((p) => ({ tabs: p.tabs.filter((t) => t !== id), active: p.active === id ? null : p.active })),
+          panes,
+          focusedPane,
+          activeSessionId,
+          activeProject: (activeSessionId && sessions[activeSessionId]?.cwd) || s.activeProject,
         };
       });
     },
@@ -1470,7 +1509,7 @@ export const useStore = create<State & Actions>((set, get) => {
       const st = get();
       const target = opts?.sessionId ? st.sessions[opts.sessionId] : undefined;
       const project = target?.cwd ?? st.activeProject;
-      if (!project) return;
+      if (!project) return null;
       let id = target ? target.id : st.activeSessionId && st.sessions[st.activeSessionId] ? st.activeSessionId : null;
 
       // Vorbereitete Session übernehmen (wenn sie zum gewählten Backend gehört)
@@ -1508,7 +1547,7 @@ export const useStore = create<State & Actions>((set, get) => {
           set((s) => ({ draft: {}, draftBackend: null, template: s.templates[s.prefs.defaultBackend] ?? s.template }));
         } catch (e) {
           set({ error: `Session konnte nicht gestartet werden: ${e}` });
-          return;
+          return null;
         }
       }
 
@@ -1522,7 +1561,7 @@ export const useStore = create<State & Actions>((set, get) => {
         const safe = [get().prefs.zdrModel, ...get().cortecs.models].find((m) => available.includes(m));
         if (!safe) {
           pushItem(sid, { type: "notice", id: uid(), text: "Kein Cortecs-Modell mit Zero Data Retention eingerichtet – Prompt nicht gesendet. Cortecs-Key in den Einstellungen hinterlegen.", tone: "error" });
-          return;
+          return null;
         }
         if (modelOption?.currentValue !== safe && !get().cortecs.models.includes(String(modelOption?.currentValue))) {
           await get().setOption("model", safe, sid);
@@ -1682,6 +1721,7 @@ export const useStore = create<State & Actions>((set, get) => {
         });
         get().refreshIndex();
       }
+      return sid;
     },
 
     async cancel() {
